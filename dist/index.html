@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Stormy Pirate Ship — Three.js WebGPU</title>
+    <script type="module" crossorigin src="/assets/index-iN8zkT8t.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CEyhNm9X.css">
+  </head>
+  <body>
+    <canvas id="scene-canvas"></canvas>
+
+    <div id="hud" aria-label="Scene Controls">
+      <div class="hud-top">
+        <div class="hud-title">
+          <span class="hud-dot" aria-hidden="true"></span>
+          <span>Stormy Voyage</span>
+        </div>
+        <div class="hud-status">
+          <span id="ammo-label" class="hud-ammo">IRON SHOT</span>
+          <span class="hud-sep">|</span>
+          <span id="cam-label" class="hud-cam is-off">FREE CAM</span>
+        </div>
+      </div>
+
+      <div class="reload-track" aria-label="Cannon reload progress">
+        <div id="reload-fill" class="reload-fill"></div>
+      </div>
+
+      <div class="hud-controls">
+        <span><kbd>WASD</kbd> Sail</span>
+        <span class="hud-sep">|</span>
+        <span>Mouse Drag 360&deg;</span>
+        <span class="hud-sep">|</span>
+        <span>Scroll / <kbd>+</kbd><kbd>-</kbd> Zoom</span>
+        <span class="hud-sep">|</span>
+        <span><kbd>K/Q</kbd> Port</span>
+        <span class="hud-sep">|</span>
+        <span><kbd>L/E</kbd> Starboard</span>
+        <span class="hud-sep">|</span>
+        <span><kbd>Space</kbd> Volley</span>
+        <span class="hud-sep">|</span>
+        <span><kbd>J/F</kbd> Bow</span>
+        <span class="hud-sep">|</span>
+        <span><kbd>H</kbd> Ammo</span>
+        <span class="hud-sep">|</span>
+        <span><kbd>C</kbd> Action Cam</span>
+      </div>
+    </div>
+
+    <div id="loading-overlay">
+      <div class="loading-spinner"></div>
+      <div class="loading-label">Charting the storm&hellip;</div>
+    </div>
+
+    <div id="error-banner" hidden></div>
+
+  </body>
+</html>
