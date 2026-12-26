@@ -585,6 +585,15 @@ export async function loadEnhancedShip(shipDef, options = {}) {
 
   modelRoot.traverse((obj) => {
     if (!obj.isMesh) return;
+    const objName = (obj.name || '').toLowerCase();
+    const origMatCheck = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    const matName = (origMatCheck?.name || '').toLowerCase();
+    if (/ghost|trail|ribbon|aura|spirit|vfx|effect/i.test(objName) || /ghost|trail|ribbon|aura|spirit|vfx|effect/i.test(matName)) {
+      obj.visible = false;
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      return;
+    }
     obj.castShadow = true;
     obj.receiveShadow = true;
 

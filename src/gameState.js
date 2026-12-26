@@ -317,6 +317,7 @@ export function createGameState() {
     maxHp: TUTORIAL_SHIP_DEF.maxHp,
     gold: 0,
     kills: 0,
+    stormFury: 0,
     inSafeZone: false,
     lastCombatTime: -999,
     heatedBonus: 12,
@@ -385,9 +386,13 @@ export function createGameState() {
       state.heatedBonus = Math.min(30, state.heatedBonus + 4);
       return gained;
     },
+    recordHitFury(amount = 8) {
+      state.stormFury = Math.min(100, state.stormFury + amount);
+    },
     recordKill(enemyDef) {
       state.kills += 1;
       state.gold += enemyDef.goldReward || 100;
+      state.stormFury = Math.min(100, state.stormFury + 30);
       this.triggerHitMarker(true);
       emitToast(`Sunk ${enemyDef.name}! +${enemyDef.goldReward} Gold`, 'gold', 3.8);
     },
@@ -442,6 +447,10 @@ export function createGameState() {
       }
       if (state.hitMarkerTimer > 0) {
         state.hitMarkerTimer = Math.max(0, state.hitMarkerTimer - dt);
+      }
+      // Storm Focus / Fury slowly cools down gently when out of combat
+      if (state.stormFury > 0) {
+        state.stormFury = Math.max(0, state.stormFury - dt * 1.4);
       }
     },
   };

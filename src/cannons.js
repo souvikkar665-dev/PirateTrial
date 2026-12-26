@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { attribute, vec4 } from 'three/tsl';
 import { getWaveHeightAt } from './ocean.js';
 import { spawnOceanSplash } from './splash.js';
+import { onAction } from './input.js';
 
 const RELOAD_TIME = 3.2;
 const GRAVITY = 14.5;
@@ -707,27 +708,43 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     return queueVolley('bow', _state.bowCannons, 0.06, 0.11);
   }
 
-  // Bind naval artillery keyboard controls
-  const onKeyDown = (e) => {
-    if (e.repeat || _state?.locked) return;
-    const key = e.key.toLowerCase();
-    if (key === 'k' || key === 'q') {
-      firePort();
-    } else if (key === 'l' || key === 'e') {
-      fireStarboard();
-    } else if (e.code === 'Space' || key === ' ') {
-      e.preventDefault();
-      fireDoubleBroadside();
-    } else if (key === 'j' || key === 'f') {
-      fireBow();
-    } else if (key === 'h') {
-      _state.ammo = _state.ammo === 'iron' ? 'heated' : 'iron';
-    } else if (key === 'c') {
-      _state.actionCamEnabled = !_state.actionCamEnabled;
-      if (!_state.actionCamEnabled) _state.camOverride.active = false;
-    }
+  // Bind naval artillery via unified global input router (src/input.js — zero focus/conflict bugs)
+  const toggleAmmo = () => {
+    if (!_state) return 'iron';
+    _state.ammo = _state.ammo === 'iron' ? 'heated' : 'iron';
+    return _state.ammo;
   };
-  window.addEventListener('keydown', onKeyDown);
+  const toggleActionCam = () => {
+    if (!_state) return false;
+    _state.actionCamEnabled = !_state.actionCamEnabled;
+    if (!_state.actionCamEnabled) _state.camOverride.active = false;
+    return _state.actionCamEnabled;
+  };
+
+  onAction('firePort', () => {
+    if (_state?.locked) return;
+    firePort();
+  });
+  onAction('fireStarboard', () => {
+    if (_state?.locked) return;
+    fireStarboard();
+  });
+  onAction('fireDoubleBroadside', () => {
+    if (_state?.locked) return;
+    fireDoubleBroadside();
+  });
+  onAction('fireBow', () => {
+    if (_state?.locked) return;
+    fireBow();
+  });
+  onAction('toggleAmmo', () => {
+    if (_state?.locked) return;
+    toggleAmmo();
+  });
+  onAction('toggleActionCam', () => {
+    if (_state?.locked) return;
+    toggleActionCam();
+  });
 
   function rebindShipCannons(nextShip, muzzleData = null) {
     const s = _state;
@@ -927,6 +944,8 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     rebindShipCannons,
     spawnExternalBurst,
     spawnDebrisBurst,
+    toggleAmmo,
+    toggleActionCam,
     setLocked: (locked) => {
       _state.locked = locked;
     },
@@ -1153,15 +1172,28 @@ export function updateCannons(dt, elapsedTime) {
  */
 export function getCannonHUDState() {
   if (!_state) {
-    return { ammo: 'iron', reloadFraction: 1, maxCooldown: 0, actionCamEnabled: false };
+    return {
+      ammo: 'iron',
+      reloadFraction: 1,
+      portFraction: 1,
+      starboardFraction: 1,
+      bowFraction: 1,
+      maxCooldown: 0,
+      actionCamEnabled: false,
+      reloadTime: RELOAD_TIME,
+    };
   }
   const rt = _state.currentReloadTime || RELOAD_TIME;
   const maxCd = Math.max(_state.cooldowns.port, _state.cooldowns.starboard, _state.cooldowns.bow);
   return {
     ammo: _state.ammo,
     reloadFraction: 1 - maxCd / rt,
+    portFraction: Math.max(0, Math.min(1, 1 - _state.cooldowns.port / rt)),
+    starboardFraction: Math.max(0, Math.min(1, 1 - _state.cooldowns.starboard / rt)),
+    bowFraction: Math.max(0, Math.min(1, 1 - _state.cooldowns.bow / rt)),
     maxCooldown: maxCd,
     actionCamEnabled: _state.actionCamEnabled,
+    reloadTime: rt,
   };
 }
 

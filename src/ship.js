@@ -14,8 +14,49 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { getWaveHeightAt } from './ocean.js';
 import { loadEnhancedShip } from './shipEnhancer.js';
 import { TUTORIAL_SHIP_DEF } from './gameState.js';
+import { initInput, isHeld } from './input.js';
 
 const TUTORIAL_TARGET_LENGTH = 35;
+const GHOST_NAME_RE = /ghost|trail|ribbon|aura|spirit|vfx|effect|water/i;
+
+/**
+ * Returns true if a mesh or material on tutorial /ship.glb represents a
+ * ghostly ribbon, trail, translucent aura, unlit glow, or mint-green VFX sheet
+ * that should be permanently hidden.
+ */
+function isGhostOrRibbonMesh(obj) {
+  const lowerName = (obj.name || '').toLowerCase();
+  if (GHOST_NAME_RE.test(lowerName)) return true;
+
+  if (!obj.isMesh || !obj.material) return false;
+  const isSail = lowerName.includes('sail');
+  const isHull = lowerName.includes('ship') || lowerName.includes('hull') || lowerName.includes('mast') || lowerName.includes('cannon') || lowerName.includes('lantern');
+  const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+
+  for (const mat of mats) {
+    if (!mat) continue;
+    const mName = (mat.name || '').toLowerCase();
+    if (GHOST_NAME_RE.test(mName)) return true;
+    if (mat.isMeshBasicMaterial) return true;
+
+    const c = mat.color;
+    const em = mat.emissive;
+    const isMintColor =
+      c && c.g > 0.65 && c.b > 0.65 && c.r < Math.min(c.g, c.b) * 0.92;
+    const isMintEmissive = em && em.g > 0.65 && em.b > 0.65;
+    if (isMintColor || isMintEmissive) return true;
+
+    // Hide ghostly translucent/untextured overlays without touching opaque wood, sails, or lantern bulbs
+    if (!isSail && !isHull) {
+      if (mat.transparent && (mat.opacity ?? 1) < 0.95) return true;
+      const hasEmissiveVal = em && (em.r > 0.08 || em.g > 0.08 || em.b > 0.08);
+      if (hasEmissiveVal && !mat.emissiveMap) return true;
+    } else if (!isSail && mat.transparent && (mat.opacity ?? 1) < 0.72) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Computes per-vertex yardarm pin attribute ('aSailPin') for tutorial /ship.glb Sails_0.
@@ -104,33 +145,18 @@ async function buildTutorialShipVisual() {
   let hullMesh = null;
   rawModel.traverse((obj) => {
     const lowerName = (obj.name || '').toLowerCase();
-    // Always hide the flat baked-in static water mesh so live Gerstner ocean rules
-    if (lowerName.includes('water')) {
+
+    // Permanently hide baked water, floating mint-green ghost ribbons, trails, auras & unlit VFX
+    if (isGhostOrRibbonMesh(obj)) {
       obj.visible = false;
+      obj.castShadow = false;
+      obj.receiveShadow = false;
       return;
     }
-    if (obj.isMesh && obj.material) {
-      const mName = (Array.isArray(obj.material) ? obj.material[0]?.name : obj.material?.name || '').toLowerCase();
-      if (mName.includes('water')) {
-        obj.visible = false;
-        return;
-      }
 
+    if (obj.isMesh && obj.material) {
       obj.castShadow = true;
       obj.receiveShadow = true;
-
-      if (lowerName.includes('ghost')) {
-        // Keep the ghost/weathered tutorial look subtly glowing on the starter wreck
-        obj.material = new THREE.MeshStandardNodeMaterial({
-          color: 0x5be8c8,
-          emissive: new THREE.Color(0.28, 1.45, 1.15),
-          transparent: true,
-          opacity: 0.42,
-          roughness: 0.35,
-          depthWrite: false,
-        });
-        return;
-      }
 
       if (lowerName.includes('ship') && !hullMesh) {
         hullMesh = obj;
@@ -302,23 +328,14 @@ export async function loadShip(scene, initialOptions = {}) {
   shipPivot.position.set(initialOptions.x ?? 0, 0, initialOptions.z ?? 0);
   shipPivot.rotation.y = heading;
 
-  // WASD keyboard controls (never interfere with mouse drag / wheel / +/- zoom)
-  const keys = { w: false, s: false, a: false, d: false };
+  // Centralized e.code sailing controls (via src/input.js — zero conflicting listeners!)
+  initInput();
   let controlsLocked = false;
-  const onKey = (e, down) => {
-    const k = e.key.toLowerCase();
-    if (k === 'arrowup' || k === 'arrowdown' || k === 'arrowleft' || k === 'arrowright') {
-      e.preventDefault();
-    }
-    if (k === 'w' || k === 'arrowup') keys.w = down;
-    if (k === 's' || k === 'arrowdown') keys.s = down;
-    if (k === 'a' || k === 'arrowleft') keys.a = down;
-    if (k === 'd' || k === 'arrowright') keys.d = down;
-  };
-  window.addEventListener('keydown', (e) => onKey(e, true));
-  window.addEventListener('keyup', (e) => onKey(e, false));
-  window.addEventListener('blur', () => {
-    keys.w = keys.s = keys.a = keys.d = false;
+  const readMoveKeys = () => ({
+    w: isHeld('KeyW', 'ArrowUp'),
+    s: isHeld('KeyS', 'ArrowDown'),
+    a: isHeld('KeyA', 'ArrowLeft'),
+    d: isHeld('KeyD', 'ArrowRight'),
   });
 
   // Weighty naval physics state
@@ -366,6 +383,8 @@ export async function loadShip(scene, initialOptions = {}) {
   let onSwapCallback = null;
   let onRockImpactCallback = null;
   let rockImpactCooldown = 0;
+  let manualSteerInput = 0; // -1 starboard .. +1 port (from interactive helm wheel drag)
+  let rudderAngle = 0;      // smoothed -1..+1 ratio synced to ship's wheel rotation
 
   const shipController = {
     position: shipPivot.position,
@@ -399,9 +418,19 @@ export async function loadShip(scene, initialOptions = {}) {
     },
     setControlsLocked(locked) {
       controlsLocked = locked;
-      if (locked) keys.w = keys.s = keys.a = keys.d = false;
+      if (locked) {
+        manualSteerInput = 0;
+      }
     },
-    hasMoveInput: () => keys.w || keys.s || keys.a || keys.d,
+    setManualSteer(steerValue) {
+      manualSteerInput = THREE.MathUtils.clamp(steerValue, -1, 1);
+    },
+    getRudderAngle: () => rudderAngle,
+    getHeading: () => heading,
+    hasMoveInput: () => {
+      const k = readMoveKeys();
+      return k.w || k.s || k.a || k.d || Math.abs(manualSteerInput) > 0.05;
+    },
     applyRecoilImpulse,
     teleportTo(x, z, newHeading = Math.PI) {
       shipPivot.position.x = x;
@@ -472,8 +501,11 @@ export async function loadShip(scene, initialOptions = {}) {
       const accelRate = currentDef.accel ?? 7.4;
       const agility = currentDef.agility ?? 0.46;
 
-      const throttle = controlsLocked ? 0 : (keys.w ? 1 : 0) - (keys.s ? 1 : 0);
-      const steer = controlsLocked ? 0 : (keys.a ? 1 : 0) - (keys.d ? 1 : 0);
+      const k = readMoveKeys();
+      const throttle = controlsLocked ? 0 : (k.w ? 1 : 0) - (k.s ? 1 : 0);
+      const keySteer = (k.a ? 1 : 0) - (k.d ? 1 : 0);
+      const steer = controlsLocked ? 0 : (keySteer !== 0 ? keySteer : manualSteerInput);
+      rudderAngle += (steer - rudderAngle) * (1 - Math.exp(-delta * 6.5));
 
       const accel = throttle > 0 ? accelRate : throttle < 0 ? accelRate * 0.72 : 0;
       speed += throttle * accel * delta;

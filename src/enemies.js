@@ -77,6 +77,10 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
   const enemyProjectiles = [];
   const tmpPos = new THREE.Vector3();
   const tmpProj = new THREE.Vector3();
+  let lockedEnemy = null;
+  let lastDamagedEnemy = null;
+  let lastDamagedTime = -999;
+  let latestElapsed = 0;
 
   // Build each warship using the shared shipEnhancer pedestal clipper + TSL storm shaders
   for (let i = 0; i < SPAWN_MANIFEST.length; i++) {
@@ -111,17 +115,9 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       return a;
     });
 
-    // DOM world-space floating HP bar (zero extra WebGPU draw calls)
-    let hpEl = null;
-    let fillEl = null;
-    if (hpOverlay) {
-      hpEl = document.createElement('div');
-      hpEl.className = `enemy-hp-bar${def.isBoss ? ' is-boss' : ''}`;
-      hpEl.hidden = true;
-      hpEl.innerHTML = `<div class="enemy-hp-name">T${def.tier} ${def.name}</div><div class="enemy-hp-track"><div class="enemy-hp-fill"></div></div>`;
-      fillEl = hpEl.querySelector('.enemy-hp-fill');
-      hpOverlay.appendChild(hpEl);
-    }
+    // Top-center sumi-e Enemy Warship Bar replaces scattered floating HP boxes
+    const hpEl = null;
+    const fillEl = null;
 
     group.add(pivot);
 
@@ -167,7 +163,12 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
   function damageEnemy(enemy, amount, hitPos, elapsedTime) {
     if (enemy.state !== 'alive') return;
     enemy.hp = Math.max(0, enemy.hp - amount);
+    lastDamagedEnemy = enemy;
+    lastDamagedTime = elapsedTime;
     gameState.markCombat(elapsedTime);
+    if (typeof gameState.recordHitFury === 'function') {
+      gameState.recordHitFury(8);
+    }
     gameState.triggerHitMarker(enemy.hp <= 0);
 
     if (hooks.onImpactBurst) {
@@ -175,6 +176,8 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
     }
 
     if (enemy.hp <= 0) {
+      if (lockedEnemy === enemy) lockedEnemy = null;
+      if (lastDamagedEnemy === enemy) lastDamagedEnemy = null;
       enemy.state = 'sinking';
       enemy.sinkTimer = 0;
       enemy.wake.visible = false;
@@ -250,10 +253,125 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
     }
   }
 
+  function toggleTargetLock(playerPos) {
+    const aliveInRange = enemies
+      .filter((e) => e.state === 'alive')
+      .map((e) => ({
+        enemy: e,
+        dist: Math.hypot(e.pivot.position.x - playerPos.x, e.pivot.position.z - playerPos.z),
+      }))
+      .filter((entry) => entry.dist < 420)
+      .sort((a, b) => a.dist - b.dist);
+
+    if (!aliveInRange.length) {
+      lockedEnemy = null;
+      return null;
+    }
+
+    if (!lockedEnemy || lockedEnemy.state !== 'alive') {
+      lockedEnemy = aliveInRange[0].enemy;
+      return lockedEnemy;
+    }
+
+    const curIdx = aliveInRange.findIndex((entry) => entry.enemy === lockedEnemy);
+    if (curIdx === aliveInRange.length - 1) {
+      lockedEnemy = null;
+      return null;
+    }
+    lockedEnemy = aliveInRange[curIdx + 1].enemy;
+    return lockedEnemy;
+  }
+
+  function clearTargetLock() {
+    if (!lockedEnemy) return false;
+    lockedEnemy = null;
+    return true;
+  }
+
+  function getTierBadge(def) {
+    if (def.isBoss || def.tier === 4) return 'TIER IV LEVIATHAN BOSS';
+    if (def.tier === 3) return 'TIER III CURSED GALLEON';
+    if (def.tier === 2) return 'TIER II GUN-BRIG';
+    return 'TIER I RAIDER';
+  }
+
   return {
     enemies,
     checkProjectileHit,
     applySplashDamage,
+    toggleTargetLock,
+    clearTargetLock,
+    getLockedEnemy: () => (lockedEnemy && lockedEnemy.state === 'alive' ? lockedEnemy : null),
+    getActiveEnemyBarInfo(playerPos) {
+      // Priority 1: manually locked enemy (T)
+      let candidate = lockedEnemy && lockedEnemy.state === 'alive' ? lockedEnemy : null;
+
+      // Priority 2: enemy damaged by player within last 12s
+      if (
+        !candidate &&
+        lastDamagedEnemy &&
+        lastDamagedEnemy.state === 'alive' &&
+        latestElapsed - lastDamagedTime < 12.0
+      ) {
+        candidate = lastDamagedEnemy;
+      }
+
+      // Priority 3: closest alive enemy within active combat range (< 220 units)
+      if (!candidate) {
+        let bestDist = 220;
+        for (const e of enemies) {
+          if (e.state !== 'alive') continue;
+          const d = Math.hypot(e.pivot.position.x - playerPos.x, e.pivot.position.z - playerPos.z);
+          if (d < bestDist) {
+            bestDist = d;
+            candidate = e;
+          }
+        }
+      }
+
+      if (!candidate) return null;
+      return {
+        id: candidate.id,
+        name: candidate.def.name,
+        tier: candidate.def.tier,
+        tierBadge: getTierBadge(candidate.def),
+        isBoss: !!candidate.def.isBoss,
+        isLocked: candidate === lockedEnemy,
+        hp: candidate.hp,
+        maxHp: candidate.maxHp,
+        distance: Math.round(
+          Math.hypot(candidate.pivot.position.x - playerPos.x, candidate.pivot.position.z - playerPos.z)
+        ),
+      };
+    },
+    getReticleEnemies(playerPos) {
+      const out = [];
+      for (const e of enemies) {
+        if (e.state !== 'alive') continue;
+        const dist = Math.hypot(e.pivot.position.x - playerPos.x, e.pivot.position.z - playerPos.z);
+        const isLocked = e === lockedEnemy;
+        const isDamaged = e.hp < e.maxHp;
+        if (isLocked || isDamaged || dist < 260) {
+          out.push({
+            id: e.id,
+            name: e.def.name,
+            tier: e.def.tier,
+            isBoss: !!e.def.isBoss,
+            isLocked,
+            hp: e.hp,
+            maxHp: e.maxHp,
+            distance: Math.round(dist),
+            x: e.pivot.position.x,
+            y: e.pivot.position.y + e.dimensions.height * 0.25,
+            z: e.pivot.position.z,
+            topY: e.pivot.position.y + e.barHeight,
+          });
+        }
+      }
+      // Draw locked target last so it always renders cleanly above overlapping markers
+      out.sort((a, b) => (a.isLocked ? 1 : 0) - (b.isLocked ? 1 : 0));
+      return out;
+    },
     getRadarBlips: () =>
       enemies
         .filter((e) => e.state === 'alive')
@@ -261,8 +379,10 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
           x: e.pivot.position.x,
           z: e.pivot.position.z,
           isBoss: !!e.def.isBoss,
+          isLocked: e === lockedEnemy,
         })),
     update(dt, elapsedTime, camera, playerShip, onPlayerDefeated) {
+      latestElapsed = elapsedTime;
       const playerPos = playerShip.position;
       const inMainMode = gameState.state.mode === 'main';
 

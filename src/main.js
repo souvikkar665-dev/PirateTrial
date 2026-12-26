@@ -10,25 +10,46 @@ import { createPostProcessing } from './postprocessing.js';
 import { createWorld } from './world.js';
 import { createEnemies } from './enemies.js';
 import { createDockyard } from './dockyard.js';
+import { createTargeting } from './targeting.js';
+import { initInput, isHeld, onAction, blurActiveElement } from './input.js';
 import { createGameState, PLAYER_SHIPS, HARBOR_DOCK_POS } from './gameState.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+// Matches upgraded 174px medallion SVG geometry (r=74 outer, r=59.5 inner)
+const HP_ARC_CIRCUMFERENCE = 464.96; // 2 * PI * 74
+const HP_ARC_SWEEP = 348.72; // 270 deg
+const FURY_ARC_CIRCUMFERENCE = 373.85; // 2 * PI * 59.5
+const FURY_ARC_SWEEP = 280.39; // 270 deg
+const RELOAD_ARC_LENGTH = 126; // M 42 142 A 74 74 0 0 1 42 32
+const MAX_COMPASS_BLIPS = 14;
 
 const canvas = document.getElementById('scene-canvas');
 const loadingOverlay = document.getElementById('loading-overlay');
 const loadingLabel = document.getElementById('loading-label');
 const errorBanner = document.getElementById('error-banner');
 
-// HUD elements
-const ammoLabel = document.getElementById('ammo-label');
-const reloadFill = document.getElementById('reload-fill');
-const camLabel = document.getElementById('cam-label');
+// Bottom-center 3D-beveled medallion & astrolabe compass
+const hpArcRing = document.getElementById('hp-arc-ring');
+const furyArcRing = document.getElementById('fury-arc-ring');
+const astrolabeDial = document.getElementById('astrolabe-dial');
+const harborNeedleGroup = document.getElementById('harbor-needle-group');
+const compassEnemyBlips = document.getElementById('compass-enemy-blips');
+const medallionHpReadout = document.getElementById('medallion-hp-readout');
 const shipNameLabel = document.getElementById('ship-name-label');
-const hpFill = document.getElementById('hp-fill');
-const hpText = document.getElementById('hp-text');
 const goldCount = document.getElementById('gold-count');
 const killsCount = document.getElementById('kills-count');
 const zoneBadge = document.getElementById('zone-badge');
-const compassCanvas = document.getElementById('storm-compass');
-const compassCtx = compassCanvas ? compassCanvas.getContext('2d') : null;
+
+// Bottom-right carved mahogany & brass helm + broadside reload arcs + ammo toggle
+const portReloadArc = document.getElementById('port-reload-arc');
+const starboardReloadArc = document.getElementById('starboard-reload-arc');
+const helmWheelHit = document.getElementById('helm-wheel-hit');
+const helmWheelSvg = document.getElementById('helm-wheel-svg');
+const ammoEmblemBtn = document.getElementById('ammo-emblem-btn');
+const ammoSubLabel = document.getElementById('ammo-sub-label');
+const camLabel = document.getElementById('cam-label');
+
+// Tutorial, toast & hit marker
 const tutorialCard = document.getElementById('tutorial-card');
 const skipTutorialBtn = document.getElementById('skip-tutorial-btn');
 const tutStepSail = document.getElementById('tut-step-sail');
@@ -47,101 +68,24 @@ function setLoadingLabel(text) {
   if (loadingLabel) loadingLabel.textContent = text;
 }
 
-/**
- * Renders the circular Storm Compass showing North, the golden Harbor Dock
- * beacon arrow, and red Enemy Warship radar blips (gold outer ring for Boss).
- */
-function drawStormCompass(shipPos, camera, enemies) {
-  if (!compassCtx) return;
-  const ctx = compassCtx;
-  const w = compassCanvas.width;
-  const h = compassCanvas.height;
-  const cx = w * 0.5;
-  const cy = h * 0.5;
-  const r = w * 0.44;
-
-  ctx.clearRect(0, 0, w, h);
-
-  // Dark compass face
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(6, 11, 18, 0.85)';
-  ctx.fill();
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = 'rgba(154, 184, 210, 0.35)';
-  ctx.stroke();
-
-  // Inner radar ring
-  ctx.beginPath();
-  ctx.arc(cx, cy, r * 0.52, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(154, 184, 210, 0.14)';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  // Rotate relative to camera yaw so "UP" on compass matches screen forward
-  const camDir = new THREE.Vector3();
-  camera.getWorldDirection(camDir);
-  const camYaw = Math.atan2(camDir.x, -camDir.z);
-
-  const toCompassXY = (dx, dz, maxRange = 460) => {
-    const dist = Math.hypot(dx, dz);
-    const scale = Math.min(1, dist / maxRange) * (r - 6);
-    const worldAngle = Math.atan2(dx, -dz);
-    const rel = worldAngle - camYaw;
-    return [cx + Math.sin(rel) * scale, cy - Math.cos(rel) * scale, rel];
-  };
-
-  // North tick ('N')
-  const nRel = -camYaw;
-  const nx = cx + Math.sin(nRel) * (r - 8);
-  const ny = cy - Math.cos(nRel) * (r - 8);
-  ctx.fillStyle = '#a8cce8';
-  ctx.font = '700 9px Inter, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('N', nx, ny);
-
-  // Golden Harbor Dock beacon arrow
-  const [hx, hy, hRel] = toCompassXY(HARBOR_DOCK_POS.x - shipPos.x, HARBOR_DOCK_POS.z - shipPos.z, 380);
-  ctx.beginPath();
-  ctx.arc(hx, hy, 3.8, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffb84d';
-  ctx.fill();
-  // Edge arrow when far away
-  const hDist = Math.hypot(HARBOR_DOCK_POS.x - shipPos.x, HARBOR_DOCK_POS.z - shipPos.z);
-  if (hDist > 55) {
-    const ax = cx + Math.sin(hRel) * (r - 3);
-    const ay = cy - Math.cos(hRel) * (r - 3);
-    ctx.beginPath();
-    ctx.arc(ax, ay, 2.3, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffe08a';
-    ctx.fill();
+// Pre-allocate pooled SVG circles for enemy blips (zero per-frame DOM creation / GC)
+const enemyBlipPool = [];
+if (compassEnemyBlips) {
+  for (let i = 0; i < MAX_COMPASS_BLIPS; i++) {
+    const circle = document.createElementNS(SVG_NS, 'circle');
+    circle.setAttribute('r', '2.8');
+    circle.setAttribute('cx', '87');
+    circle.setAttribute('cy', '87');
+    circle.setAttribute('fill', '#ff473a');
+    circle.style.display = 'none';
+    compassEnemyBlips.appendChild(circle);
+    enemyBlipPool.push(circle);
   }
-
-  // Red Enemy Warship radar blips
-  if (enemies) {
-    for (const blip of enemies.getRadarBlips()) {
-      const [bx, by] = toCompassXY(blip.x - shipPos.x, blip.z - shipPos.z, 520);
-      ctx.beginPath();
-      ctx.arc(bx, by, blip.isBoss ? 4.2 : 2.8, 0, Math.PI * 2);
-      ctx.fillStyle = blip.isBoss ? '#ff3322' : '#ff5a47';
-      ctx.fill();
-      if (blip.isBoss) {
-        ctx.strokeStyle = '#ffcf66';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-      }
-    }
-  }
-
-  // Center player marker
-  ctx.beginPath();
-  ctx.arc(cx, cy, 2.6, 0, Math.PI * 2);
-  ctx.fillStyle = '#e8f4fc';
-  ctx.fill();
 }
 
 async function init() {
+  initInput();
+
   const renderer = new THREE.WebGPURenderer({
     canvas,
     antialias: true,
@@ -177,20 +121,6 @@ async function init() {
   controls.target.set(0, 6.8, -8);
   controls.update();
 
-  // Keyboard zoom (+/-) working simultaneously with WASD sailing and mouse wheel zoom
-  const zoomKeys = { in: false, out: false };
-  const onZoomKey = (e, down) => {
-    const k = e.key;
-    if (k === '=' || k === '+' || e.code === 'NumpadAdd') zoomKeys.in = down;
-    else if (k === '-' || k === '_' || e.code === 'NumpadSubtract') zoomKeys.out = down;
-  };
-  window.addEventListener('keydown', (e) => onZoomKey(e, true));
-  window.addEventListener('keyup', (e) => onZoomKey(e, false));
-  window.addEventListener('blur', () => {
-    zoomKeys.in = false;
-    zoomKeys.out = false;
-  });
-
   // 1. Environment, Ocean, Tutorial Ship (/ship.glb), Storm & Cannons
   setLoadingLabel('Charting the storm…');
   const env = await setupEnvironment(scene);
@@ -201,6 +131,47 @@ async function init() {
   const storm = createStorm(scene, env);
   const cannons = initCannons(scene, ship, camera, controls, storm.audioCtx, storm.masterCompressor);
   const postProcessing = createPostProcessing(renderer, scene, camera);
+
+  // Interactive click/drag steering on the bottom-right Carved Mahogany & Brass Ship's Helm
+  let wheelDragging = false;
+  let wheelDragPointerId = null;
+  let wheelDragStartX = 0;
+  const stopWheelDrag = () => {
+    wheelDragging = false;
+    wheelDragPointerId = null;
+    ship.setManualSteer(0);
+  };
+  if (helmWheelHit) {
+    helmWheelHit.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('#ammo-emblem-btn') || gameState.state.shipyardOpen) return;
+      wheelDragging = true;
+      wheelDragPointerId = e.pointerId;
+      wheelDragStartX = e.clientX;
+      try {
+        helmWheelHit.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable
+      }
+    });
+    helmWheelHit.addEventListener('pointermove', (e) => {
+      if (!wheelDragging || e.pointerId !== wheelDragPointerId) return;
+      const dx = e.clientX - wheelDragStartX;
+      ship.setManualSteer(THREE.MathUtils.clamp(-dx / 55, -1, 1));
+    });
+    helmWheelHit.addEventListener('pointerup', stopWheelDrag);
+    helmWheelHit.addEventListener('pointercancel', stopWheelDrag);
+  }
+  window.addEventListener('blur', stopWheelDrag);
+
+  // Clickable central Ammo Emblem toggling Iron Shot vs Heated Ember Shot (synced with H)
+  if (ammoEmblemBtn) {
+    ammoEmblemBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      if (gameState.state.shipyardOpen) return;
+      cannons.toggleAmmo();
+    });
+  }
 
   // 2. Archipelago Islands, Harbor Pier, Foliage & Interactive Sea Props
   setLoadingLabel('Raising harbor islands & fleet…');
@@ -232,10 +203,13 @@ async function init() {
     onEnemyFire: (pos, pan) => cannons.spawnExternalBurst(pos, 0.72, pan, true),
   });
 
-  // 4. Dock-Only 6-Ship Shipyard Switcher ([B])
+  // 4. Dock-Only 6-Ship Shipyard Carousel ([B]) — register before targeting so Escape closes modal first
   const dockyard = createDockyard(gameState, ship, {
     setCannonsLocked: (locked) => cannons.setLocked(locked),
   });
+
+  // 5. Dual-Layer AAA Enemy Boss Bar (delayed ghost drain) + 3D-Projected Reticles
+  const targeting = createTargeting(enemies, gameState, () => ship.position);
 
   // Keep cannons synced whenever player swaps ships at the Harbor Dock
   ship.setOnSwapCallback((updatedShip, muzzleData) => {
@@ -271,7 +245,6 @@ async function init() {
     const relCamOffset = camera.position.clone().sub(controls.target);
 
     if (reason === 'skip') {
-      // Dock cleanly inside the golden Safe Zone facing south toward open storm seas
       ship.teleportTo(HARBOR_DOCK_POS.x, HARBOR_DOCK_POS.z + 18, 0);
       controls.target.set(ship.position.x, ship.position.y + 6.5, ship.position.z);
       camera.position.copy(controls.target).add(relCamOffset);
@@ -283,18 +256,22 @@ async function init() {
     if (tutorialCard) tutorialCard.hidden = true;
   });
 
-  // Skip Tutorial button & Tab shortcut
+  // Skip Tutorial button & unified Tab action (via src/input.js)
   if (skipTutorialBtn) {
-    skipTutorialBtn.addEventListener('click', () => gameState.enterMainWorld('skip'));
-  }
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'Tab' && gameState.state.mode === 'tutorial') {
-      e.preventDefault();
+    skipTutorialBtn.addEventListener('click', () => {
+      blurActiveElement();
       gameState.enterMainWorld('skip');
+    });
+  }
+  onAction('skipTutorial', () => {
+    if (gameState.state.mode === 'tutorial') {
+      gameState.enterMainWorld('skip');
+      return true;
     }
+    return false;
   });
 
-  // Toast & hit marker listeners
+  // Hit marker listener
   gameState.onHitMarker((isKill) => {
     if (!hitMarker) return;
     hitMarker.hidden = false;
@@ -322,6 +299,20 @@ async function init() {
   };
   window.addEventListener('resize', onResize);
 
+  // Cache last written HUD text values to eliminate redundant DOM mutations per frame
+  const hudCache = {
+    hpReadout: '',
+    shipName: '',
+    gold: '',
+    kills: '',
+    zone: '',
+    ammo: '',
+    cam: '',
+    toastText: '',
+    toastClass: '',
+    toastHidden: true,
+  };
+
   let lastTime = performance.now();
   let elapsedTime = 0;
   let firstFrameRendered = false;
@@ -345,11 +336,13 @@ async function init() {
       gameState.recordTutorialSail(Math.hypot(shipDelta.x, shipDelta.z), delta, ship.hasMoveInput());
     }
 
-    // Smooth keyboard zoom (+/-)
-    if (!gameState.state.shipyardOpen && (zoomKeys.in || zoomKeys.out)) {
+    // Smooth keyboard zoom (+/-) read cleanly from centralized input router
+    const zoomInHeld = isHeld('Equal', 'NumpadAdd');
+    const zoomOutHeld = isHeld('Minus', 'NumpadSubtract');
+    if (!gameState.state.shipyardOpen && (zoomInHeld || zoomOutHeld)) {
       zoomOffset.subVectors(camera.position, controls.target);
       const dist = zoomOffset.length();
-      const zoomDir = (zoomKeys.out ? 1 : 0) - (zoomKeys.in ? 1 : 0);
+      const zoomDir = (zoomOutHeld ? 1 : 0) - (zoomInHeld ? 1 : 0);
       const nextDist = THREE.MathUtils.clamp(
         dist * Math.exp(zoomDir * delta * 1.45),
         controls.minDistance,
@@ -373,8 +366,10 @@ async function init() {
     }
 
     enemies.update(delta, elapsedTime, camera, ship, respawnAtHarbor);
-
     controls.update();
+
+    // Update Top-Center AAA Enemy Boss Bar (with delayed ghost drain) + 3D-Projected Reticles
+    targeting.update(delta, camera, ship.position);
 
     const motion = ship.getMotionState();
     const lanternPositions = ship.getLanternWorldPositions();
@@ -396,33 +391,137 @@ async function init() {
       lanternColors
     );
 
-    // ── Sync Minimal Naval HUD ──
-    const hud = getCannonHUDState();
-    if (ammoLabel && reloadFill) {
-      const isHeated = hud.ammo === 'heated';
-      ammoLabel.textContent = isHeated ? 'HEATED SHOT' : 'IRON SHOT';
-      ammoLabel.classList.toggle('is-heated', isHeated);
-      reloadFill.style.transform = `scaleX(${Math.max(0, Math.min(1, hud.reloadFraction))})`;
-      reloadFill.classList.toggle('is-reloading', hud.maxCooldown > 0.01);
-      if (camLabel) {
-        camLabel.textContent = hud.actionCamEnabled ? 'ACTION CAM ON' : 'FREE CAM';
-        camLabel.classList.toggle('is-off', !hud.actionCamEnabled);
+    // ── Sync 3D-Shaded Bottom Medallion, Astrolabe Compass & Carved Oak Helm ──
+    const shipPos = motion.position;
+    const shipBearing = Math.atan2(motion.forward.x, -motion.forward.z);
+
+    const hpFrac = Math.max(0, Math.min(1, gameState.state.hp / Math.max(1, gameState.state.maxHp)));
+    if (hpArcRing) {
+      const hpOffset = HP_ARC_CIRCUMFERENCE - HP_ARC_SWEEP * hpFrac;
+      hpArcRing.style.strokeDashoffset = hpOffset.toFixed(2);
+      hpArcRing.classList.toggle('is-low', hpFrac < 0.35);
+    }
+
+    const furyFrac = Math.max(0, Math.min(1, (gameState.state.stormFury || 0) / 100));
+    if (furyArcRing) {
+      const furyOffset = FURY_ARC_CIRCUMFERENCE - FURY_ARC_SWEEP * furyFrac;
+      furyArcRing.style.strokeDashoffset = furyOffset.toFixed(2);
+    }
+
+    if (astrolabeDial) {
+      const dialDeg = (-shipBearing * 180) / Math.PI;
+      astrolabeDial.setAttribute('transform', `rotate(${dialDeg.toFixed(1)} 87 87)`);
+    }
+
+    if (harborNeedleGroup) {
+      const hDx = HARBOR_DOCK_POS.x - shipPos.x;
+      const hDz = HARBOR_DOCK_POS.z - shipPos.z;
+      const harborBearing = Math.atan2(hDx, -hDz);
+      const relHarborDeg = ((harborBearing - shipBearing) * 180) / Math.PI;
+      harborNeedleGroup.setAttribute('transform', `rotate(${relHarborDeg.toFixed(1)} 87 87)`);
+    }
+
+    if (enemyBlipPool.length > 0) {
+      const blips = enemies.getRadarBlips();
+      const count = Math.min(enemyBlipPool.length, blips.length);
+      for (let i = 0; i < enemyBlipPool.length; i++) {
+        const el = enemyBlipPool[i];
+        if (i >= count) {
+          if (el.style.display !== 'none') el.style.display = 'none';
+          continue;
+        }
+        const b = blips[i];
+        const dx = b.x - shipPos.x;
+        const dz = b.z - shipPos.z;
+        const dist = Math.hypot(dx, dz);
+        const rel = Math.atan2(dx, -dz) - shipBearing;
+        const rad = Math.min(41, (dist / 520) * 41);
+        const cx = 87 + Math.sin(rel) * rad;
+        const cy = 87 - Math.cos(rel) * rad;
+
+        el.style.display = '';
+        el.setAttribute('cx', cx.toFixed(1));
+        el.setAttribute('cy', cy.toFixed(1));
+        el.setAttribute('r', b.isBoss ? '4.2' : b.isLocked ? '3.7' : '2.8');
+        el.setAttribute('fill', b.isBoss ? '#ff2919' : '#ff5645');
+        if (b.isLocked) {
+          el.setAttribute('stroke', '#ffe28a');
+          el.setAttribute('stroke-width', '1.5');
+        } else if (b.isBoss) {
+          el.setAttribute('stroke', '#d4af37');
+          el.setAttribute('stroke-width', '1.2');
+        } else {
+          el.removeAttribute('stroke');
+        }
       }
     }
 
-    if (shipNameLabel) shipNameLabel.textContent = gameState.state.currentShipDef.name;
-    if (hpFill && hpText) {
-      const hpFrac = Math.max(0, Math.min(1, gameState.state.hp / Math.max(1, gameState.state.maxHp)));
-      hpFill.style.width = `${(hpFrac * 100).toFixed(1)}%`;
-      hpFill.classList.toggle('is-mid', hpFrac <= 0.55 && hpFrac > 0.25);
-      hpFill.classList.toggle('is-low', hpFrac <= 0.25);
-      hpText.textContent = `${Math.round(gameState.state.hp)}/${gameState.state.maxHp}`;
+    if (medallionHpReadout) {
+      const hpStr = `${Math.round(gameState.state.hp)}/${gameState.state.maxHp}`;
+      if (hudCache.hpReadout !== hpStr) {
+        hudCache.hpReadout = hpStr;
+        medallionHpReadout.textContent = hpStr;
+      }
     }
-    if (goldCount) goldCount.textContent = gameState.state.gold.toLocaleString();
-    if (killsCount) killsCount.textContent = String(gameState.state.kills);
+    if (shipNameLabel) {
+      const nameStr = gameState.state.currentShipDef.name;
+      if (hudCache.shipName !== nameStr) {
+        hudCache.shipName = nameStr;
+        shipNameLabel.textContent = nameStr;
+      }
+    }
+    if (goldCount) {
+      const goldStr = gameState.state.gold.toLocaleString();
+      if (hudCache.gold !== goldStr) {
+        hudCache.gold = goldStr;
+        goldCount.textContent = goldStr;
+      }
+    }
+    if (killsCount) {
+      const killsStr = String(gameState.state.kills);
+      if (hudCache.kills !== killsStr) {
+        hudCache.kills = killsStr;
+        killsCount.textContent = killsStr;
+      }
+    }
     if (zoneBadge) {
-      zoneBadge.textContent = gameState.state.inSafeZone ? 'SAFE HARBOR' : 'OPEN SEA';
-      zoneBadge.classList.toggle('is-safe', gameState.state.inSafeZone);
+      const zStr = gameState.state.inSafeZone ? 'SAFE HARBOR' : 'OPEN SEA';
+      if (hudCache.zone !== zStr) {
+        hudCache.zone = zStr;
+        zoneBadge.textContent = zStr;
+        zoneBadge.classList.toggle('is-safe', gameState.state.inSafeZone);
+      }
+    }
+
+    if (helmWheelSvg) {
+      const wheelDeg = -ship.getRudderAngle() * 135;
+      helmWheelSvg.style.transform = `rotate(${wheelDeg.toFixed(1)}deg)`;
+    }
+
+    const hud = getCannonHUDState();
+    if (portReloadArc) {
+      portReloadArc.style.strokeDashoffset = (RELOAD_ARC_LENGTH * (1 - hud.portFraction)).toFixed(2);
+    }
+    if (starboardReloadArc) {
+      starboardReloadArc.style.strokeDashoffset = (RELOAD_ARC_LENGTH * (1 - hud.starboardFraction)).toFixed(2);
+    }
+    if (ammoEmblemBtn && ammoSubLabel) {
+      const isHeated = hud.ammo === 'heated';
+      const ammoStr = isHeated ? 'HEATED EMBER' : 'IRON SHOT';
+      if (hudCache.ammo !== ammoStr) {
+        hudCache.ammo = ammoStr;
+        ammoSubLabel.textContent = ammoStr;
+        ammoSubLabel.classList.toggle('is-heated', isHeated);
+        ammoEmblemBtn.classList.toggle('is-heated', isHeated);
+      }
+    }
+    if (camLabel) {
+      const camStr = hud.actionCamEnabled ? 'ACTION CAM ON' : 'FREE CAM';
+      if (hudCache.cam !== camStr) {
+        hudCache.cam = camStr;
+        camLabel.textContent = camStr;
+        camLabel.classList.toggle('is-off', !hud.actionCamEnabled);
+      }
     }
 
     if (tutorialCard && gameState.state.mode === 'tutorial') {
@@ -432,11 +531,23 @@ async function init() {
     }
 
     if (toastBanner) {
-      if (gameState.state.toastTimer > 0 && gameState.state.toastText) {
-        toastBanner.hidden = false;
-        toastBanner.textContent = gameState.state.toastText;
-        toastBanner.className = `tone-${gameState.state.toastTone}`;
-      } else {
+      const showToast = gameState.state.toastTimer > 0 && !!gameState.state.toastText;
+      if (showToast) {
+        if (hudCache.toastHidden) {
+          hudCache.toastHidden = false;
+          toastBanner.hidden = false;
+        }
+        if (hudCache.toastText !== gameState.state.toastText) {
+          hudCache.toastText = gameState.state.toastText;
+          toastBanner.textContent = gameState.state.toastText;
+        }
+        const tClass = `tone-${gameState.state.toastTone}`;
+        if (hudCache.toastClass !== tClass) {
+          hudCache.toastClass = tClass;
+          toastBanner.className = tClass;
+        }
+      } else if (!hudCache.toastHidden) {
+        hudCache.toastHidden = true;
         toastBanner.hidden = true;
       }
     }
@@ -444,8 +555,6 @@ async function init() {
     if (hitMarker && gameState.state.hitMarkerTimer <= 0) {
       hitMarker.hidden = true;
     }
-
-    drawStormCompass(ship.position, camera, enemies);
 
     postProcessing.render();
 

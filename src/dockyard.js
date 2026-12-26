@@ -1,29 +1,67 @@
 import { PLAYER_SHIPS, HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
+import { onAction, blurActiveElement } from './input.js';
 
 /**
- * Harbor Dock Safe-Zone 6-Ship Shipyard Switcher controller.
- * Ships can ONLY be swapped inside the golden Harbor Dock ring (radius 48)
- * when the player has not taken or fired combat damage in the last 5 seconds.
+ * Harbor Dock Safe-Zone 6-Ship Shipyard Carousel controller (bottom 38% viewport).
+ * - Ships can ONLY be swapped inside the golden Harbor Dock ring (radius 48)
+ *   when the player has not taken or fired combat damage in the last 5 seconds.
+ * - Highlighting any ship via click, < / > brass arrows, or Left/Right arrow keys
+ *   immediately previews that live 3D warship floating on the harbor waves behind
+ *   the sheet. Pressing SET SAIL / Enter / B confirms; Esc / Close reverts.
  */
 export function createDockyard(gameState, ship, hooks = {}) {
   const modalEl = document.getElementById('shipyard-modal');
   const gridEl = document.getElementById('shipyard-grid');
+  const confirmBtn = document.getElementById('shipyard-confirm-btn');
   const closeBtn = document.getElementById('shipyard-close');
+  const prevBtn = document.getElementById('carousel-prev');
+  const nextBtn = document.getElementById('carousel-next');
   const promptEl = document.getElementById('dock-prompt');
 
   let latestElapsed = 0;
+  let selectedIndex = 0;
+  let equippedDefBeforeOpen = null;
+  let previewSeq = 0;
   let swapping = false;
+
+  const updateCardSelectionUI = (scrollCenter = true) => {
+    if (!gridEl) return;
+    const cards = gridEl.querySelectorAll('.ship-card');
+    const equippedId = equippedDefBeforeOpen ? equippedDefBeforeOpen.id : gameState.state.currentShipDef.id;
+    cards.forEach((card, idx) => {
+      const def = PLAYER_SHIPS[idx];
+      const isSelected = idx === selectedIndex;
+      const isOrigEquipped = def.id === equippedId;
+      card.classList.toggle('is-selected', isSelected);
+      card.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      const cta = card.querySelector('.ship-cta');
+      if (cta) {
+        if (isSelected && swapping) cta.textContent = 'RIGGING…';
+        else if (isSelected && isOrigEquipped) cta.textContent = 'EQUIPPED';
+        else if (isSelected) cta.textContent = 'PREVIEWING';
+        else if (isOrigEquipped) cta.textContent = 'CURRENT SHIP';
+        else cta.textContent = 'PREVIEW';
+      }
+      if (isSelected && scrollCenter) {
+        card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+    });
+  };
 
   const renderCards = () => {
     if (!gridEl) return;
-    const activeId = gameState.state.currentShipDef.id;
     gridEl.innerHTML = '';
 
-    for (const def of PLAYER_SHIPS) {
-      const isActive = def.id === activeId;
+    PLAYER_SHIPS.forEach((def, idx) => {
+      const armorPct = Math.round((def.maxHp / 3000) * 100);
+      const cannonPct = Math.round((def.cannonsPerSide / 8) * 100);
+
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = `ship-card${isActive ? ' is-active' : ''}`;
+      card.tabIndex = -1;
+      card.role = 'option';
+      card.className = `ship-card${idx === selectedIndex ? ' is-selected' : ''}`;
+      card.setAttribute('aria-selected', idx === selectedIndex ? 'true' : 'false');
       card.innerHTML = `
         <div class="ship-card-head">
           <span class="ship-tier">Tier ${def.tier}</span>
@@ -36,54 +74,82 @@ export function createDockyard(gameState, ship, hooks = {}) {
             <div class="stat-bar"><div style="width:${def.statSpeed}%"></div></div>
           </div>
           <div class="stat-row">
-            <span>Agility</span>
-            <div class="stat-bar"><div style="width:${def.statAgility}%"></div></div>
+            <span>Armor</span>
+            <div class="stat-bar"><div style="width:${armorPct}%"></div></div>
           </div>
           <div class="stat-row">
-            <span>Hull HP</span>
-            <div class="stat-val">${def.maxHp.toLocaleString()}</div>
+            <span>Broadsides</span>
+            <div class="stat-bar"><div style="width:${cannonPct}%"></div></div>
           </div>
           <div class="stat-row">
-            <span>Cannons/Side</span>
-            <div class="stat-val">${def.cannonsPerSide}</div>
+            <span>Hull / Guns</span>
+            <div class="stat-val">${def.maxHp.toLocaleString()} HP &bull; ${def.cannonsPerSide}/side</div>
           </div>
         </div>
-        <div class="ship-cta">${isActive ? 'ACTIVE FLAGSHIP' : 'EQUIP SHIP'}</div>
+        <div class="ship-cta">PREVIEW</div>
       `;
 
-      card.addEventListener('click', async () => {
-        if (isActive || swapping) return;
-        swapping = true;
-        card.querySelector('.ship-cta').textContent = 'RIGGING...';
-        try {
-          await ship.swapToShip(def);
-          gameState.setActiveShip(def, true);
-          gameState.showToast(`Equipped ${def.name} (${def.cannonsPerSide} cannons/side)`, 'gold', 3.0);
-          renderCards();
-          closeModal();
-        } catch (err) {
-          console.error('Failed to swap ship:', err);
-          gameState.showToast(`Failed to rig ${def.name}`, 'danger', 3.2);
-          renderCards();
-        } finally {
-          swapping = false;
-        }
+      card.addEventListener('click', () => {
+        previewShip(idx);
       });
 
       gridEl.appendChild(card);
-    }
+    });
+
+    updateCardSelectionUI(false);
   };
+
+  async function applyShipSwap(def, seqToken) {
+    swapping = true;
+    updateCardSelectionUI(false);
+    try {
+      await ship.swapToShip(def);
+      if (seqToken !== previewSeq) return false;
+      gameState.setActiveShip(def, true);
+      return true;
+    } catch (err) {
+      console.error('Failed to swap ship:', err);
+      if (seqToken === previewSeq) {
+        gameState.showToast(`Failed to rig ${def.name}`, 'danger', 3.2);
+      }
+      return false;
+    } finally {
+      if (seqToken === previewSeq) {
+        swapping = false;
+        updateCardSelectionUI(false);
+      }
+    }
+  }
+
+  function previewShip(nextIdx) {
+    const count = PLAYER_SHIPS.length;
+    const wrapped = ((nextIdx % count) + count) % count;
+    const def = PLAYER_SHIPS[wrapped];
+    const changed = wrapped !== selectedIndex || gameState.state.currentShipDef.id !== def.id;
+    selectedIndex = wrapped;
+    updateCardSelectionUI(true);
+
+    if (!changed) return;
+    const seqToken = ++previewSeq;
+    applyShipSwap(def, seqToken);
+  }
 
   function openModal() {
     if (!modalEl) return;
+    equippedDefBeforeOpen = gameState.state.currentShipDef;
+    const curIdx = PLAYER_SHIPS.findIndex((s) => s.id === equippedDefBeforeOpen.id);
+    selectedIndex = curIdx >= 0 ? curIdx : 0;
+
     gameState.state.shipyardOpen = true;
     ship.setControlsLocked(true);
     if (hooks.setCannonsLocked) hooks.setCannonsLocked(true);
     renderCards();
     modalEl.hidden = false;
+
+    requestAnimationFrame(() => updateCardSelectionUI(true));
   }
 
-  function closeModal() {
+  function finishCloseModal() {
     if (!modalEl) return;
     gameState.state.shipyardOpen = false;
     ship.setControlsLocked(false);
@@ -91,54 +157,100 @@ export function createDockyard(gameState, ship, hooks = {}) {
     modalEl.hidden = true;
   }
 
+  async function confirmShip() {
+    const def = PLAYER_SHIPS[selectedIndex] || PLAYER_SHIPS[0];
+    if (gameState.state.currentShipDef.id !== def.id) {
+      const seqToken = ++previewSeq;
+      await applyShipSwap(def, seqToken);
+    }
+    equippedDefBeforeOpen = def;
+    finishCloseModal();
+    gameState.showToast(`Set sail aboard ${def.name} (${def.cannonsPerSide} cannons/side)`, 'gold', 3.0);
+  }
+
+  async function cancelAndClose() {
+    const revertDef = equippedDefBeforeOpen;
+    finishCloseModal();
+    if (revertDef && gameState.state.currentShipDef.id !== revertDef.id) {
+      const seqToken = ++previewSeq;
+      await applyShipSwap(revertDef, seqToken);
+    }
+  }
+
+  if (prevBtn) {
+    prevBtn.addEventListener('click', () => { previewShip(selectedIndex - 1); blurActiveElement(); });
+  }
+  if (nextBtn) {
+    nextBtn.addEventListener('click', () => { previewShip(selectedIndex + 1); blurActiveElement(); });
+  }
+  if (confirmBtn) {
+    confirmBtn.addEventListener('click', () => { confirmShip(); blurActiveElement(); });
+  }
   if (closeBtn) {
-    closeBtn.addEventListener('click', closeModal);
+    closeBtn.addEventListener('click', () => { cancelAndClose(); blurActiveElement(); });
   }
   if (modalEl) {
     modalEl.addEventListener('click', (e) => {
-      if (e.target === modalEl) closeModal();
+      if (e.target === modalEl) cancelAndClose();
     });
   }
 
-  const onKeyDown = (e) => {
-    if (e.repeat) return;
-    const key = e.key.toLowerCase();
-
-    if (key === 'escape' && gameState.state.shipyardOpen) {
-      closeModal();
-      return;
+  // Subscribe cleanly to unified global input router (src/input.js)
+  onAction('navLeft', () => {
+    if (!gameState.state.shipyardOpen) return false;
+    previewShip(selectedIndex - 1);
+    return true;
+  });
+  onAction('navRight', () => {
+    if (!gameState.state.shipyardOpen) return false;
+    previewShip(selectedIndex + 1);
+    return true;
+  });
+  onAction('escape', () => {
+    if (!gameState.state.shipyardOpen) return false;
+    cancelAndClose();
+    return true;
+  });
+  onAction('clearTarget', () => {
+    if (!gameState.state.shipyardOpen) return false;
+    cancelAndClose();
+    return true;
+  });
+  onAction('confirm', () => {
+    if (!gameState.state.shipyardOpen) return false;
+    confirmShip();
+    return true;
+  });
+  onAction('toggleShipyard', () => {
+    if (gameState.state.shipyardOpen) {
+      confirmShip();
+      return true;
     }
 
-    if (key === 'b') {
-      if (gameState.state.shipyardOpen) {
-        closeModal();
-        return;
-      }
-
-      if (gameState.state.mode !== 'main') {
-        gameState.showToast('Complete or Skip Tutorial to unlock the Harbor Shipyard.', 'warn', 3.0);
-        return;
-      }
-
-      if (!gameState.state.inSafeZone) {
-        gameState.showToast('Sail inside the Harbor Dock Safe Zone to switch ships.', 'warn', 3.2);
-        return;
-      }
-
-      if (gameState.isInCombat(latestElapsed)) {
-        const rem = Math.ceil(gameState.getCombatLockRemaining(latestElapsed));
-        gameState.showToast(`Under combat lock! Wait ${rem}s safely in Harbor to switch ships.`, 'danger', 2.8);
-        return;
-      }
-
-      openModal();
+    if (gameState.state.mode !== 'main') {
+      gameState.showToast('Complete or Skip Tutorial to unlock the Harbor Shipyard.', 'warn', 3.0);
+      return true;
     }
-  };
-  window.addEventListener('keydown', onKeyDown);
+
+    if (!gameState.state.inSafeZone) {
+      gameState.showToast('Sail inside the Harbor Dock Safe Zone to switch ships.', 'warn', 3.2);
+      return true;
+    }
+
+    if (gameState.isInCombat(latestElapsed)) {
+      const rem = Math.ceil(gameState.getCombatLockRemaining(latestElapsed));
+      gameState.showToast(`Under combat lock! Wait ${rem}s safely in Harbor to switch ships.`, 'danger', 2.8);
+      return true;
+    }
+
+    openModal();
+    return true;
+  });
 
   return {
     openModal,
-    closeModal,
+    closeModal: cancelAndClose,
+    confirmShip,
     renderCards,
     update(elapsedTime, playerPos) {
       latestElapsed = elapsedTime;
