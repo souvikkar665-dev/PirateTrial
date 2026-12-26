@@ -139,7 +139,7 @@ async function buildTutorialShipVisual() {
   const gltf = await safeLoadAsset(
     gltfLoader.loadAsync('./ship.glb'),
     null,
-    12000,
+    30000,
     './ship.glb'
   );
   dracoLoader.dispose();

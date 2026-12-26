@@ -46,13 +46,13 @@ async function loadRawGltf(url) {
     return _gltfCache.get(encodedUrl);
   }
 
-  const p = safeLoadAsset(getLoader().loadAsync(encodedUrl), null, 12000, url).then(async (gltf) => {
+  const p = safeLoadAsset(getLoader().loadAsync(encodedUrl), null, 35000, url).then(async (gltf) => {
     if (gltf?.scene) return { gltf, usedFallback: false };
     // Never cache failures — fall back gracefully to ./ship.glb, then procedural hull
     _gltfCache.delete(encodedUrl);
     if (url !== './ship.glb') {
       console.error(`[shipEnhancer] FAILED to load ship GLB URL: ${url} (encoded: ${encodedUrl}) — falling back to ./ship.glb`);
-      const fb = await safeLoadAsset(getLoader().loadAsync('./ship.glb'), null, 12000, './ship.glb');
+      const fb = await safeLoadAsset(getLoader().loadAsync('./ship.glb'), null, 35000, './ship.glb');
       if (fb?.scene) return { gltf: fb, usedFallback: true };
     }
     console.error(`[shipEnhancer] FAILED to load fallback ./ship.glb — using procedural hull`);

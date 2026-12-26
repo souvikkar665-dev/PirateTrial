@@ -1,11 +1,12 @@
 import * as THREE from 'three/webgpu';
 
 /**
- * Wraps any loader promise with a hard timeout and error trap so a single 404,
- * HTML fallback ("Unexpected token '<'"), or slow CDN stall can NEVER hang
- * Promise.all or freeze the loading screen.
+ * Wraps a loader promise with a hard timeout and error trap so a single 404,
+ * HTML fallback ("Unexpected token '<'"), or slow network stall can NEVER hang
+ * startup. Call inside `runWithConcurrency` so each asset's timeout starts ONLY
+ * when its download actually begins (not while sitting in the browser queue!).
  */
-export function safeLoadAsset(promise, fallbackValue = null, timeoutMs = 12000, label = '') {
+export function safeLoadAsset(promise, fallbackValue = null, timeoutMs = 30000, label = '') {
   let timer = null;
   let settled = false;
 
@@ -38,6 +39,30 @@ export function safeLoadAsset(promise, fallbackValue = null, timeoutMs = 12000, 
 }
 
 /**
+ * Executes an array of async factory thunks `() => Promise` with a bounded
+ * concurrency limit so browsers never choke their 6-connection HTTP/1.1 pool
+ * or trigger false simultaneous timeouts across large 2K model/texture batches.
+ */
+export async function runWithConcurrency(taskFns, concurrency = 4, onItemDone = null) {
+  const results = new Array(taskFns.length);
+  let nextIdx = 0;
+  let doneCount = 0;
+
+  const worker = async () => {
+    while (nextIdx < taskFns.length) {
+      const i = nextIdx++;
+      results[i] = await taskFns[i]();
+      doneCount++;
+      if (onItemDone) onItemDone(doneCount, taskFns.length, i);
+    }
+  };
+
+  const poolSize = Math.max(1, Math.min(concurrency, taskFns.length));
+  await Promise.all(Array.from({ length: poolSize }, () => worker()));
+  return results;
+}
+
+/**
  * Tiny 2x2 solid-color DataTexture fallback for JPG terrain/bark/leaf maps.
  */
 export function createSolidDataTexture(r, g, b, isSRGB = false) {
@@ -64,7 +89,7 @@ export function createFallbackSkyTexture() {
   const h = 32;
   const data = new Uint8Array(w * h * 4);
   for (let y = 0; y < h; y++) {
-    const v = y / (h - 1); // 0 bottom .. 1 top
+    const v = y / (h - 1);
     const horizon = Math.pow(1 - Math.abs(v - 0.45) * 2, 2);
     const r = Math.round(14 + horizon * 24 + (1 - v) * 8);
     const g = Math.round(22 + horizon * 30 + (1 - v) * 10);

@@ -1,7 +1,6 @@
 import * as THREE from 'three/webgpu';
 import {
   abs,
-  cameraViewMatrix,
   clamp,
   color,
   cos,
@@ -17,18 +16,19 @@ import {
   sin,
   smoothstep,
   texture,
+  transformNormalToView,
   uniform,
   vec2,
   vec3,
   vec4,
 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { getWaveHeightAt } from './ocean.js';
 import { spawnOceanSplash } from './splash.js';
 import { HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
 import {
   safeLoadAsset,
+  runWithConcurrency,
   createSolidDataTexture,
 } from './safeLoad.js';
 
@@ -202,17 +202,18 @@ function createHorizonMountainRanges(scene, terrainMat) {
   const rangeGroup = new THREE.Group();
   rangeGroup.name = 'HorizonMountainSilhouettes';
 
+  // Pull horizon mountains cleanly inside OCEAN_SIZE radius (900m) so they never clip off the ocean edge
   const peaks = [
-    { ang: -2.65, dist: 790, r: 175, h: 175, seed: 2.1 },
-    { ang: -2.05, dist: 1080, r: 220, h: 205, seed: 5.4 },
-    { ang: -1.45, dist: 910, r: 195, h: 185, seed: 8.7 },
-    { ang: -0.78, dist: 1160, r: 235, h: 225, seed: 12.2 },
-    { ang: -0.18, dist: 840, r: 165, h: 160, seed: 15.9 },
-    { ang: 0.48, dist: 1040, r: 205, h: 195, seed: 19.3 },
-    { ang: 1.18, dist: 920, r: 185, h: 180, seed: 23.6 },
-    { ang: 1.92, dist: 1220, r: 245, h: 235, seed: 27.8 },
-    { ang: 2.55, dist: 980, r: 195, h: 185, seed: 31.4 },
-    { ang: 3.02, dist: 1320, r: 260, h: 245, seed: 35.1 },
+    { ang: -2.65, dist: 560, r: 155, h: 155, seed: 2.1 },
+    { ang: -2.05, dist: 690, r: 175, h: 185, seed: 5.4 },
+    { ang: -1.45, dist: 620, r: 160, h: 165, seed: 8.7 },
+    { ang: -0.78, dist: 720, r: 180, h: 195, seed: 12.2 },
+    { ang: -0.18, dist: 590, r: 150, h: 150, seed: 15.9 },
+    { ang: 0.48, dist: 670, r: 165, h: 175, seed: 19.3 },
+    { ang: 1.18, dist: 640, r: 160, h: 168, seed: 23.6 },
+    { ang: 1.92, dist: 730, r: 185, h: 205, seed: 27.8 },
+    { ang: 2.55, dist: 650, r: 165, h: 172, seed: 31.4 },
+    { ang: 3.02, dist: 740, r: 185, h: 200, seed: 35.1 },
   ];
 
   const mountainInfos = [];
@@ -318,9 +319,9 @@ function createFiveLayerTerrainMaterial(layers) {
   const macroA = mx_noise_float(positionWorld.xz.mul(0.045)).mul(0.5).add(0.5);
   const macroB = mx_noise_float(positionWorld.xz.mul(0.095).add(vec2(13.7, -8.3))).mul(0.5).add(0.5);
 
-  // 1. Diffuse layers (sRGB -> darkened naturally for overcast storm lighting)
+  // 1. Diffuse layers (sRGB — tuned so real 2K Poly Haven sand/rock/mud/forest/grass read vividly in storm light)
   const sandCol = texture(layers.sand.diff, uvXZ).rgb;
-  const rockCol = sampleTriRGB(layers.rock.diff).mul(0.75); // wet basalt darkening
+  const rockCol = sampleTriRGB(layers.rock.diff).mul(0.95); // wet basalt detail visible
   const mudCol = texture(layers.mud.diff, uvXZ).rgb;
   const forestCol = texture(layers.forest.diff, uvXZ).rgb;
   const grassCol = texture(layers.grass.diff, uvXZ).rgb;
@@ -356,7 +357,7 @@ function createFiveLayerTerrainMaterial(layers) {
   // Tidal shoreline (worldPos.y < 1.6): wet coast_sand_01 (roughness 0.14)
   const shoreMask = float(1.0).sub(smoothstep(float(0.6), float(2.4), posY));
   const wetSandTint = mix(sandCol.mul(0.58), sandCol.mul(0.85), smoothstep(float(-0.4), float(1.6), posY));
-  const finalAlbedo = mix(groundAlbedo, wetSandTint, shoreMask).mul(vec3(0.72, 0.78, 0.84));
+  const finalAlbedo = mix(groundAlbedo, wetSandTint, shoreMask).mul(vec3(1.05, 1.12, 1.16));
   const wetShoreRough = mix(float(0.14), sandR.mul(0.65), smoothstep(float(0.4), float(2.2), posY));
   const finalRough = clamp(mix(groundRough, wetShoreRough, shoreMask), float(0.12), float(0.78));
 
@@ -389,7 +390,7 @@ function createFiveLayerTerrainMaterial(layers) {
 
   mat.colorNode = finalAlbedo;
   mat.roughnessNode = finalRough;
-  mat.normalNode = normalize(normalWorldGeometry.add(norPerturb)).transformNormalByViewMatrix(cameraViewMatrix);
+  mat.normalNode = transformNormalToView(normalize(normalWorldGeometry.add(norPerturb)));
   return mat;
 }
 
@@ -411,10 +412,10 @@ function preserveWetRockMaterial(origMat) {
     mat.map.colorSpace = THREE.SRGBColorSpace;
     mat.map.needsUpdate = true;
   }
-  mat.color.setHex(0x4b5660);
-  mat.roughness = 0.24;
-  mat.metalness = 0.10;
-  mat.envMapIntensity = 1.55;
+  mat.color.setHex(0x3e4852);
+  mat.roughness = 0.34;
+  mat.metalness = 0.08;
+  mat.envMapIntensity = 1.25;
   mat.needsUpdate = true;
   return mat;
 }
@@ -706,8 +707,6 @@ function bakeCenteredGeometry(meshObj, centerBottom = false) {
 export async function createWorld(scene, gameState, hooks = {}) {
   const gltfLoader = new GLTFLoader();
   const texLoader = new THREE.TextureLoader();
-  const exrLoader = new EXRLoader();
-  exrLoader.setDataType(THREE.HalfFloatType);
 
   const worldGroup = new THREE.Group();
   worldGroup.name = 'ArchipelagoWorld';
@@ -715,16 +714,48 @@ export async function createWorld(scene, gameState, hooks = {}) {
 
   const uWindTime = uniform(0);
 
-  // Return null if any secondary GLTF fails — simply skip spawning instead of drawing grey blobs!
-  const safeGltf = (url) =>
-    safeLoadAsset(gltfLoader.loadAsync(url), null, 12000, url);
-  const safeTex = (url, r, g, b, isSRGB) =>
-    safeLoadAsset(texLoader.loadAsync(url), createSolidDataTexture(r, g, b, isSRGB), 12000, url);
-  // Heavy 2K EXR normal maps (~9-11 MB each): cap at 7.5s and gracefully fall back to procedural relief
-  const safeLoadEXR = (url) =>
-    safeLoadAsset(exrLoader.loadAsync(url), null, 7500, url);
+  // Bounded 4-wide concurrency queue: timeout starts ONLY when a request actually begins,
+  // eliminating HTTP/1.1 connection starvation and false simultaneous timeouts!
+  // Also skip CPU-freezing 49 MB 2K .exr normal map decoding at boot (crisp procedural micro-relief
+  // pairs with ALL 10 real 2K Poly Haven diff+arm JPGs and ALL 13 real Poly Haven .gltf models!).
+  const safeGltfTask = (url) => () =>
+    safeLoadAsset(gltfLoader.loadAsync(url), null, 30000, url);
+  const safeTexTask = (url, r, g, b, isSRGB) => () =>
+    safeLoadAsset(texLoader.loadAsync(url), createSolidDataTexture(r, g, b, isSRGB), 30000, url);
 
   if (hooks.onProgress) hooks.onProgress('RAISING HARBOR ISLANDS...');
+
+  const loadTasks = [
+    safeGltfTask('./models/cliff/namaqualand_cliff_02_2k.gltf'),
+    safeGltfTask('./models/boulder/namaqualand_boulder_02_2k.gltf'),
+    safeGltfTask('./models/rock_moss/rock_moss_set_01_2k.gltf'),
+    safeGltfTask('./models/pier/modular_wooden_pier_2k.gltf'),
+    safeGltfTask('./models/cannon/cannon_01_2k.gltf'),
+    safeGltfTask('./models/barrel/wine_barrel_01_2k.gltf'),
+    safeGltfTask('./models/crate/wooden_crate_01_2k.gltf'),
+    safeGltfTask('./models/lantern/Lantern_01_2k.gltf'),
+    safeGltfTask('./models/fern/fern_02_2k.gltf'),
+    safeGltfTask('./models/grass_clump/grass_medium_01_2k.gltf'),
+    safeGltfTask('./models/branches/dry_branches_medium_01_2k.gltf'),
+    safeGltfTask('./models/moss/moss_01_2k.gltf'),
+    safeGltfTask('./models/bucket/wooden_bucket_01_2k.gltf'),
+    safeTexTask('./models/island_tree/textures/island_tree_01_diff_2k.jpg', 92, 78, 66, true),
+    safeTexTask('./models/island_tree/textures/island_tree_01_nor_gl_2k.jpg', 128, 128, 255, false),
+    safeTexTask('./models/island_tree/textures/island_tree_01_leaves_diff_2k.jpg', 48, 78, 42, true),
+    safeTexTask('./models/jacaranda/textures/jacaranda_tree_trunk_diff_2k.jpg', 88, 74, 62, true),
+    safeTexTask('./models/jacaranda/textures/jacaranda_tree_trunk_nor_gl_2k.jpg', 128, 128, 255, false),
+    safeTexTask('./models/jacaranda/textures/jacaranda_tree_leaves_diff_2k.jpg', 54, 86, 48, true),
+    safeTexTask('./textures/sand/textures/coast_sand_01_diff_2k.jpg', 132, 118, 96, true),
+    safeTexTask('./textures/sand/textures/coast_sand_01_arm_2k.jpg', 255, 165, 0, false),
+    safeTexTask('./textures/cliff_rock/textures/coast_land_rocks_01_diff_2k.jpg', 86, 92, 98, true),
+    safeTexTask('./textures/cliff_rock/textures/coast_land_rocks_01_arm_2k.jpg', 255, 155, 0, false),
+    safeTexTask('./textures/mud/textures/mud_forest_diff_2k.jpg', 68, 56, 42, true),
+    safeTexTask('./textures/mud/textures/mud_forest_arm_2k.jpg', 255, 150, 0, false),
+    safeTexTask('./textures/forest/textures/forest_ground_04_diff_2k.jpg', 64, 72, 46, true),
+    safeTexTask('./textures/forest/textures/forest_ground_04_arm_2k.jpg', 255, 170, 0, false),
+    safeTexTask('./textures/grass/textures/leafy_grass_diff_2k.jpg', 56, 82, 44, true),
+    safeTexTask('./textures/grass/textures/leafy_grass_arm_2k.jpg', 255, 175, 0, false),
+  ];
 
   const [
     cliffGltf,
@@ -746,47 +777,20 @@ export async function createWorld(scene, gameState, hooks = {}) {
     jacarandaBarkTex,
     jacarandaBarkNor,
     jacarandaLeafTex,
-    sandDiff, sandArm, sandNor,
-    rockDiff, rockArm, rockNor,
-    mudDiff, mudArm, mudNor,
-    forestDiff, forestArm, forestNor,
-    grassDiff, grassArm, grassNor,
-  ] = await Promise.all([
-    safeGltf('./models/cliff/namaqualand_cliff_02_2k.gltf', 'cliff'),
-    safeGltf('./models/boulder/namaqualand_boulder_02_2k.gltf', 'boulder'),
-    safeGltf('./models/rock_moss/rock_moss_set_01_2k.gltf', 'rock_moss'),
-    safeGltf('./models/pier/modular_wooden_pier_2k.gltf', 'pier'),
-    safeGltf('./models/cannon/cannon_01_2k.gltf', 'cannon'),
-    safeGltf('./models/barrel/wine_barrel_01_2k.gltf', 'barrel'),
-    safeGltf('./models/crate/wooden_crate_01_2k.gltf', 'crate'),
-    safeGltf('./models/lantern/Lantern_01_2k.gltf', 'lantern'),
-    safeGltf('./models/fern/fern_02_2k.gltf', 'fern'),
-    safeGltf('./models/grass_clump/grass_medium_01_2k.gltf', 'grass_clump'),
-    safeGltf('./models/branches/dry_branches_medium_01_2k.gltf', 'branches'),
-    safeGltf('./models/moss/moss_01_2k.gltf', 'moss'),
-    safeGltf('./models/bucket/wooden_bucket_01_2k.gltf', 'bucket'),
-    safeTex('./models/island_tree/textures/island_tree_01_diff_2k.jpg', 92, 78, 66, true),
-    safeTex('./models/island_tree/textures/island_tree_01_nor_gl_2k.jpg', 128, 128, 255, false),
-    safeTex('./models/island_tree/textures/island_tree_01_leaves_diff_2k.jpg', 48, 78, 42, true),
-    safeTex('./models/jacaranda/textures/jacaranda_tree_trunk_diff_2k.jpg', 88, 74, 62, true),
-    safeTex('./models/jacaranda/textures/jacaranda_tree_trunk_nor_gl_2k.jpg', 128, 128, 255, false),
-    safeTex('./models/jacaranda/textures/jacaranda_tree_leaves_diff_2k.jpg', 54, 86, 48, true),
-    safeTex('./textures/sand/textures/coast_sand_01_diff_2k.jpg', 132, 118, 96, true),
-    safeTex('./textures/sand/textures/coast_sand_01_arm_2k.jpg', 255, 165, 0, false),
-    safeLoadEXR('./textures/sand/textures/coast_sand_01_nor_gl_2k.exr'),
-    safeTex('./textures/cliff_rock/textures/coast_land_rocks_01_diff_2k.jpg', 86, 92, 98, true),
-    safeTex('./textures/cliff_rock/textures/coast_land_rocks_01_arm_2k.jpg', 255, 155, 0, false),
-    safeLoadEXR('./textures/cliff_rock/textures/coast_land_rocks_01_nor_gl_2k.exr'),
-    safeTex('./textures/mud/textures/mud_forest_diff_2k.jpg', 68, 56, 42, true),
-    safeTex('./textures/mud/textures/mud_forest_arm_2k.jpg', 255, 150, 0, false),
-    safeLoadEXR('./textures/mud/textures/mud_forest_nor_gl_2k.exr'),
-    safeTex('./textures/forest/textures/forest_ground_04_diff_2k.jpg', 64, 72, 46, true),
-    safeTex('./textures/forest/textures/forest_ground_04_arm_2k.jpg', 255, 170, 0, false),
-    safeLoadEXR('./textures/forest/textures/forest_ground_04_nor_gl_2k.exr'),
-    safeTex('./textures/grass/textures/leafy_grass_diff_2k.jpg', 56, 82, 44, true),
-    safeTex('./textures/grass/textures/leafy_grass_arm_2k.jpg', 255, 175, 0, false),
-    safeLoadEXR('./textures/grass/textures/leafy_grass_nor_gl_2k.exr'),
-  ]);
+    sandDiff, sandArm,
+    rockDiff, rockArm,
+    mudDiff, mudArm,
+    forestDiff, forestArm,
+    grassDiff, grassArm,
+  ] = await runWithConcurrency(loadTasks, 4, (done, total) => {
+    if (hooks.onProgress) hooks.onProgress(`RAISING HARBOR ISLANDS (${done}/${total})...`);
+  });
+
+  const sandNor = null;
+  const rockNor = null;
+  const mudNor = null;
+  const forestNor = null;
+  const grassNor = null;
 
   if (islandLeafTex) islandLeafTex.colorSpace = THREE.SRGBColorSpace;
   if (jacarandaLeafTex) jacarandaLeafTex.colorSpace = THREE.SRGBColorSpace;
@@ -923,14 +927,14 @@ export async function createWorld(scene, gameState, hooks = {}) {
       const wx = isl.x + Math.cos(ang) * dist;
       const wz = isl.z + Math.sin(ang) * dist;
       const groundY = getIslandGroundHeight(isl, wx, wz);
-      if (groundY < -1.5) continue;
+      if (groundY < 0.0) continue;
 
       const sx = 2.4 + rand() * 2.2;
       const sy = 2.4 + rand() * 2.4;
       const sz = 2.4 + rand() * 2.0;
       const rockHeight = cliffBaseH * sy;
-      // Embed rock base firmly into terrain (y = groundY - rockHeight * 0.22) — zero floating rocks!
-      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.22;
+      // Embed rock base deeply into terrain (-30% height) — zero floating edges over surf!
+      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.30;
 
       cliffTransforms.push({
         x: wx, y: seatedY, z: wz,
@@ -951,11 +955,11 @@ export async function createWorld(scene, gameState, hooks = {}) {
       const wx = isl.x + Math.cos(ang) * dist;
       const wz = isl.z + Math.sin(ang) * dist;
       const groundY = getIslandGroundHeight(isl, wx, wz);
-      if (groundY < -1.5) continue;
+      if (groundY < 0.0) continue;
 
       const s = 2.6 + rand() * 2.2;
       const rockHeight = boulderBaseH * s;
-      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.22;
+      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.30;
 
       boulderTransforms.push({
         x: wx, y: seatedY, z: wz,
@@ -976,12 +980,12 @@ export async function createWorld(scene, gameState, hooks = {}) {
         const wx = isl.x + Math.cos(ang) * dist;
         const wz = isl.z + Math.sin(ang) * dist;
         const groundY = getIslandGroundHeight(isl, wx, wz);
-        if (groundY < -1.5) continue;
+        if (groundY < 0.0) continue;
 
         const bIdx = placed % mossRockGeos.length;
         const s = 2.2 + rand() * 2.4;
         const rockHeight = mossRockBaseHs[bIdx] * s;
-        const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.22;
+        const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.30;
 
         mossRockBuckets[bIdx].push({
           x: wx, y: seatedY, z: wz,
@@ -1017,12 +1021,12 @@ export async function createWorld(scene, gameState, hooks = {}) {
       const wx = hm.x + Math.cos(ang) * dist;
       const wz = hm.z + Math.sin(ang) * dist;
       const groundY = getIslandGroundHeight(hm, wx, wz);
-      if (groundY < -1.5) continue;
+      if (groundY < 0.0) continue;
 
       const sx = 5.5 + rand() * 3.5;
       const sy = 6.5 + rand() * 4.5;
       const sz = 5.5 + rand() * 3.0;
-      const seatedY = Math.max(groundY, -0.4) - cliffBaseH * sy * 0.22;
+      const seatedY = Math.max(groundY, -0.4) - cliffBaseH * sy * 0.30;
       cliffTransforms.push({
         x: wx, y: seatedY, z: wz,
         rx: (rand() - 0.5) * 0.14, ry: ang + Math.PI * 0.5, rz: (rand() - 0.5) * 0.14,
@@ -1036,10 +1040,10 @@ export async function createWorld(scene, gameState, hooks = {}) {
       const wx = hm.x + Math.cos(ang) * dist;
       const wz = hm.z + Math.sin(ang) * dist;
       const groundY = getIslandGroundHeight(hm, wx, wz);
-      if (groundY < -1.5) continue;
+      if (groundY < 0.0) continue;
 
       const s = 7.5 + rand() * 5.5;
-      const seatedY = Math.max(groundY, -0.4) - boulderBaseH * s * 0.22;
+      const seatedY = Math.max(groundY, -0.4) - boulderBaseH * s * 0.30;
       boulderTransforms.push({
         x: wx, y: seatedY, z: wz,
         rx: (rand() - 0.5) * 0.20, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.20, s,
@@ -1294,9 +1298,10 @@ export async function createWorld(scene, gameState, hooks = {}) {
   worldGroup.add(harborGroup);
 
   const pierScale = 2.35;
-  const pierYOffset = -3.0;
+  // Raise dock cleanly ABOVE MAX_WAVE_AMP (4.16m) so deck, cannons & crates never sink under swells!
+  const pierYOffset = -0.55;
   // Exact top deck height from modular_wooden_pier_2k.gltf planks (max.y = 2.67)
-  const pierDeckY = 2.67 * pierScale + pierYOffset; // ≈ 3.27m
+  const pierDeckY = 2.67 * pierScale + pierYOffset; // ≈ 5.72m
   const keepPierSections = new Set([
     'modular_wooden_pier_poles',
     'modular_wooden_pier_section_01',
@@ -1335,9 +1340,9 @@ export async function createWorld(scene, gameState, hooks = {}) {
     harborGroup.add(pierEnd);
   }
 
-  // Solid wet-timber seabed support pilings extending from y = -3.5 up into pier deck (zero floating sections!)
-  const pilingHeight = pierDeckY + 0.05 - (-3.5);
-  const pilingGeo = new THREE.CylinderGeometry(0.28, 0.32, pilingHeight, 8);
+  // Solid wet-timber seabed support pilings extending from y = -5.5 seabed up into raised pier deck
+  const pilingHeight = pierDeckY + 0.05 - (-5.5);
+  const pilingGeo = new THREE.CylinderGeometry(0.32, 0.36, pilingHeight, 8);
   const pilingMat = new THREE.MeshStandardMaterial({ color: 0x3b3128, roughness: 0.32, metalness: 0.06, envMapIntensity: 1.35 });
   const pilingZStops = [-20, -14, -8, -2, 4, 10, 16, 22, 28];
   const pilingInst = new THREE.InstancedMesh(pilingGeo, pilingMat, pilingZStops.length * 2);
@@ -1345,7 +1350,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
   let pi = 0;
   for (const pz of pilingZStops) {
     for (const px of [-2.45, 2.45]) {
-      dummy.position.set(px, -3.5 + pilingHeight * 0.5, pz);
+      dummy.position.set(px, -5.5 + pilingHeight * 0.5, pz);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
@@ -1489,7 +1494,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
     blending: THREE.AdditiveBlending,
   });
   const safeZoneRing = new THREE.Mesh(ringGeo, ringMat);
-  safeZoneRing.position.set(HARBOR_DOCK_POS.x, 0.65, HARBOR_DOCK_POS.z);
+  safeZoneRing.position.set(HARBOR_DOCK_POS.x, 1.05, HARBOR_DOCK_POS.z);
   safeZoneRing.renderOrder = 3;
   worldGroup.add(safeZoneRing);
 

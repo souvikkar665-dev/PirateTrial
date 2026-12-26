@@ -3,6 +3,7 @@ import { getWaveHeightAt } from './ocean.js';
 import { spawnOceanSplash } from './splash.js';
 import { loadEnhancedShip } from './shipEnhancer.js';
 import { ENEMY_TIERS, HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
+import { runWithConcurrency } from './safeLoad.js';
 
 const GRAVITY = 14.5;
 
@@ -82,9 +83,9 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
   let lastDamagedTime = -999;
   let latestElapsed = 0;
 
-  // Load all 6 enemy warships in parallel (shipEnhancer enforces 12s timeout + ./ship.glb fallback)
-  const visuals = await Promise.all(
-    SPAWN_MANIFEST.map((spec) => {
+  // Load all 6 enemy warships with bounded concurrency=2 so HTTP/1.1 pool stays healthy
+  const visuals = await runWithConcurrency(
+    SPAWN_MANIFEST.map((spec) => () => {
       const def = ENEMY_TIERS[spec.tierIdx];
       return loadEnhancedShip(def, {
         isPlayer: false,
@@ -92,8 +93,10 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
         lanternColor: def.lanternColor,
         lanternHDR: def.lanternHDR,
       });
-    })
+    }),
+    2
   );
+  console.log(`[enemies] Loaded ${visuals.length}/${SPAWN_MANIFEST.length} enemy warships.`);
 
   for (let i = 0; i < SPAWN_MANIFEST.length; i++) {
     const spec = SPAWN_MANIFEST[i];

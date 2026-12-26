@@ -296,7 +296,7 @@ export async function setupEnvironment(scene) {
   const envTexture = await safeLoadAsset(
     hdrLoader.loadAsync('./sky.hdr'),
     createFallbackSkyTexture(),
-    12000,
+    30000,
     './sky.hdr'
   );
   envTexture.mapping = THREE.EquirectangularReflectionMapping;
