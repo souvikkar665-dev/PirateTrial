@@ -1,7 +1,10 @@
 import * as THREE from 'three/webgpu';
 import {
+  abs,
+  attribute,
   clamp,
   color,
+  cos,
   dot,
   float,
   max,
@@ -9,12 +12,14 @@ import {
   mix,
   mx_noise_float,
   normalize,
-  normalWorld,
+  normalLocal,
   positionLocal,
-  positionWorld,
+  pow,
+  sin,
   smoothstep,
   texture,
   transformNormalToView,
+  uniform,
   vec2,
   vec3,
 } from 'three/tsl';
@@ -34,10 +39,6 @@ function getLoader() {
   return _loader;
 }
 
-/**
- * Loads and caches raw GLB scene prototypes so Shipyard switching & enemy
- * spawns never re-fetch or re-parse the same binary.
- */
 async function loadRawGltf(url) {
   const encodedUrl = encodeURI(url);
   if (!_gltfCache.has(encodedUrl)) {
@@ -48,8 +49,7 @@ async function loadRawGltf(url) {
 
 /**
  * Detects flat rectangular water-display pedestals fused onto the bottom of
- * Image-to-3D AI warship GLBs by scanning the lower 16% of vertex height in 2%
- * slices for a sharp step drop in horizontal footprint (width or length).
+ * Image-to-3D AI warship GLBs by scanning lower 16% height in 2% bands.
  */
 function detectPedestalCutoffY(geometry, minClipRatio = 0) {
   const pos = geometry.attributes.position;
@@ -59,30 +59,23 @@ function detectPedestalCutoffY(geometry, minClipRatio = 0) {
   let minY = Infinity, maxY = -Infinity;
   let minZ = Infinity, maxZ = -Infinity;
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z;
-    if (z > maxZ) maxZ = z;
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
   }
 
   const dy = maxY - minY;
   if (dy < 0.001) return null;
   const alongX = maxX - minX > maxZ - minZ;
 
-  // Compute 8 horizontal slices from 0% to 16% height
   const bands = 8;
   const maxW = new Float32Array(bands);
   const maxL = new Float32Array(bands);
   const cnt = new Int32Array(bands);
 
   for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    const rel = (y - minY) / dy;
+    const rel = (pos.getY(i) - minY) / dy;
     if (rel >= 0.16) continue;
     const b = Math.min(bands - 1, Math.max(0, Math.floor(rel / 0.02)));
     const w = Math.abs(alongX ? pos.getZ(i) : pos.getX(i));
@@ -92,11 +85,9 @@ function detectPedestalCutoffY(geometry, minClipRatio = 0) {
     cnt[b]++;
   }
 
-  // Detect sharp step reduction from wide base slab to tapered ship hull
   let detectedRatio = 0;
   for (let b = 1; b < bands; b++) {
-    const prevW = maxW[b - 1];
-    const prevL = maxL[b - 1];
+    const prevW = maxW[b - 1], prevL = maxL[b - 1];
     if (prevW < 0.01 || prevL < 0.01) continue;
     const dropW = (prevW - maxW[b]) / prevW;
     const dropL = (prevL - maxL[b]) / prevL;
@@ -105,27 +96,18 @@ function detectPedestalCutoffY(geometry, minClipRatio = 0) {
     }
   }
 
-  // Also trigger if bottom slice spans nearly 100% of total ship length/width AND caller passed a hint
   const fullL = alongX ? (maxX - minX) * 0.5 : (maxZ - minZ) * 0.5;
   const hasWideBase =
     (maxL[0] > fullL * 0.90 || maxL[1] > fullL * 0.90) &&
     cnt[0] + cnt[1] > pos.count * 0.10;
 
-  if (hasWideBase) {
-    detectedRatio = Math.max(detectedRatio, minClipRatio || 0.085);
-  } else if (minClipRatio > 0 && maxL[0] > fullL * 0.85) {
-    detectedRatio = Math.max(detectedRatio, minClipRatio);
-  }
+  if (hasWideBase) detectedRatio = Math.max(detectedRatio, minClipRatio || 0.085);
+  else if (minClipRatio > 0 && maxL[0] > fullL * 0.85) detectedRatio = Math.max(detectedRatio, minClipRatio);
 
   if (detectedRatio <= 0) return null;
-  // Cap maximum slice cleanly at 14% height
   return minY + dy * Math.min(detectedRatio, 0.14);
 }
 
-/**
- * Discards triangles sitting on or below a detected water-pedestal plinth Y
- * plane, returning a clean clipped BufferGeometry with recomputed bounds.
- */
 function clipGeometryBelowY(srcGeo, cutoffY) {
   const pos = srcGeo.attributes.position;
   const nrm = srcGeo.attributes.normal;
@@ -135,25 +117,16 @@ function clipGeometryBelowY(srcGeo, cutoffY) {
 
   const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
   const keepIndices = [];
-
   const getIdx = (k) => (idx ? idx.getX(k) : k);
+
   for (let t = 0; t < triCount; t++) {
-    const i0 = getIdx(t * 3);
-    const i1 = getIdx(t * 3 + 1);
-    const i2 = getIdx(t * 3 + 2);
-    const y0 = pos.getY(i0);
-    const y1 = pos.getY(i1);
-    const y2 = pos.getY(i2);
-    // Discard any triangle dipping into the pedestal slab so no ragged bottom skirt remains
-    const minTriY = Math.min(y0, y1, y2);
-    const avgTriY = (y0 + y1 + y2) / 3;
-    if (avgTriY < cutoffY || minTriY < cutoffY - 0.015) continue;
+    const i0 = getIdx(t * 3), i1 = getIdx(t * 3 + 1), i2 = getIdx(t * 3 + 2);
+    const y0 = pos.getY(i0), y1 = pos.getY(i1), y2 = pos.getY(i2);
+    if ((y0 + y1 + y2) / 3 < cutoffY || Math.min(y0, y1, y2) < cutoffY - 0.015) continue;
     keepIndices.push(i0, i1, i2);
   }
 
-  if (keepIndices.length < 90) {
-    return srcGeo;
-  }
+  if (keepIndices.length < 90) return srcGeo;
 
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', pos.clone());
@@ -168,71 +141,7 @@ function clipGeometryBelowY(srcGeo, cutoffY) {
 }
 
 /**
- * Automatically determines whether the ship model faces +X, -X, +Z, or -Z by
- * finding the longer horizontal axis and comparing lower-mid hull width at both
- * ends (bow tapers narrower than stern).
- */
-function detectForwardRotationY(rawRoot, overrideRotY = null) {
-  if (overrideRotY !== null && overrideRotY !== undefined) {
-    return overrideRotY;
-  }
-
-  rawRoot.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(rawRoot);
-  const size = box.getSize(new THREE.Vector3());
-  const alongX = size.x > size.z;
-  const lenMin = alongX ? box.min.x : box.min.z;
-  const lenSpan = alongX ? size.x : size.z;
-  const yCut = box.min.y + size.y * 0.42;
-
-  let negW = 0, negC = 0;
-  let posW = 0, posC = 0;
-  const v = new THREE.Vector3();
-
-  rawRoot.traverse((obj) => {
-    if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
-    const p = obj.geometry.attributes.position;
-    for (let i = 0; i < p.count; i += 2) {
-      v.fromBufferAttribute(p, i).applyMatrix4(obj.matrixWorld);
-      if (v.y > yCut) continue;
-      const l = alongX ? v.x : v.z;
-      const w = Math.abs(alongX ? v.z - (box.min.z + size.z * 0.5) : v.x - (box.min.x + size.x * 0.5));
-      const t = (l - lenMin) / Math.max(lenSpan, 0.001);
-      if (t < 0.25) {
-        negW += w;
-        negC++;
-      } else if (t > 0.75) {
-        posW += w;
-        posC++;
-      }
-    }
-  });
-
-  const negAvg = negW / Math.max(1, negC);
-  const posAvg = posW / Math.max(1, posC);
-  const bowIsPos = posAvg <= negAvg;
-
-  if (alongX) {
-    // Rotate +X -> +Z by -PI/2; rotate -X -> +Z by +PI/2
-    return bowIsPos ? -Math.PI / 2 : Math.PI / 2;
-  }
-  // Along Z: rotate -Z -> +Z by PI
-  return bowIsPos ? 0 : Math.PI;
-}
-
-/**
- * Builds the unified 85%–95% UE5 storm-drenched TSL material for any AI ship:
- *  - High-frequency wood-plank streaks & woven-canvas micro-normals
- *  - Automatic storm-weathering of overly bright cream/white AI sails:
- *      player  -> storm-stained slate canvas (#5a6470)
- *      crimson -> blood-crimson sails (#5e1919)
- *      ghost   -> shredded charcoal-teal (#242930)
- *      boss    -> charred ember-black/crimson (#381414)
- *  - Rain-drenched glossy specular roughness variation (0.16–0.28)
- */
-/**
- * Computes area-weighted smooth vertex normals by welding coincident spatial
- * positions (fixes flat faceted origami look on AI GLBs lacking NORMAL attrs).
+ * Area-weighted smooth vertex normals welded across UV seams.
  */
 function computeSmoothNormals(geometry) {
   const pos = geometry.attributes.position;
@@ -241,7 +150,6 @@ function computeSmoothNormals(geometry) {
   const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
   const getIdx = (k) => (idx ? idx.getX(k) : k);
 
-  // Quantize spatial positions so UV seams share averaged smooth normals
   const vKey = (i) =>
     `${Math.round(pos.getX(i) * 2000)}_${Math.round(pos.getY(i) * 2000)}_${Math.round(pos.getZ(i) * 2000)}`;
 
@@ -254,24 +162,13 @@ function computeSmoothNormals(geometry) {
   }
 
   for (let t = 0; t < triCount; t++) {
-    const i0 = getIdx(t * 3);
-    const i1 = getIdx(t * 3 + 1);
-    const i2 = getIdx(t * 3 + 2);
-    const ax = pos.getX(i1) - pos.getX(i0);
-    const ay = pos.getY(i1) - pos.getY(i0);
-    const az = pos.getZ(i1) - pos.getZ(i0);
-    const bx = pos.getX(i2) - pos.getX(i0);
-    const by = pos.getY(i2) - pos.getY(i0);
-    const bz = pos.getZ(i2) - pos.getZ(i0);
-    // Cross product magnitude scales naturally with triangle area
-    const nx = ay * bz - az * by;
-    const ny = az * bx - ax * bz;
-    const nz = ax * by - ay * bx;
+    const i0 = getIdx(t * 3), i1 = getIdx(t * 3 + 1), i2 = getIdx(t * 3 + 2);
+    const ax = pos.getX(i1) - pos.getX(i0), ay = pos.getY(i1) - pos.getY(i0), az = pos.getZ(i1) - pos.getZ(i0);
+    const bx = pos.getX(i2) - pos.getX(i0), by = pos.getY(i2) - pos.getY(i0), bz = pos.getZ(i2) - pos.getZ(i0);
+    const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
     for (const vi of [i0, i1, i2]) {
       const a = accum.get(keys[vi]);
-      a[0] += nx;
-      a[1] += ny;
-      a[2] += nz;
+      a[0] += nx; a[1] += ny; a[2] += nz;
     }
   }
 
@@ -286,9 +183,137 @@ function computeSmoothNormals(geometry) {
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
 }
 
-function createStormShipMaterial(origMat, sailTheme = 'player') {
+function detectForwardRotationY(rawRoot, overrideRotY = null) {
+  if (overrideRotY !== null && overrideRotY !== undefined) return overrideRotY;
+
+  rawRoot.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(rawRoot);
+  const size = box.getSize(new THREE.Vector3());
+  const alongX = size.x > size.z;
+  const lenMin = alongX ? box.min.x : box.min.z;
+  const lenSpan = alongX ? size.x : size.z;
+  const yCut = box.min.y + size.y * 0.42;
+
+  let negW = 0, negC = 0, posW = 0, posC = 0;
+  const v = new THREE.Vector3();
+
+  rawRoot.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+    const p = obj.geometry.attributes.position;
+    for (let i = 0; i < p.count; i += 2) {
+      v.fromBufferAttribute(p, i).applyMatrix4(obj.matrixWorld);
+      if (v.y > yCut) continue;
+      const l = alongX ? v.x : v.z;
+      const w = Math.abs(alongX ? v.z - (box.min.z + size.z * 0.5) : v.x - (box.min.x + size.x * 0.5));
+      const t = (l - lenMin) / Math.max(lenSpan, 0.001);
+      if (t < 0.25) { negW += w; negC++; }
+      else if (t > 0.75) { posW += w; posC++; }
+    }
+  });
+
+  const bowIsPos = (posW / Math.max(1, posC)) <= (negW / Math.max(1, negC));
+  if (alongX) return bowIsPos ? -Math.PI / 2 : Math.PI / 2;
+  return bowIsPos ? 0 : Math.PI;
+}
+
+/**
+ * Samples the ship's baked diffuse map once on a small 128x128 canvas to build
+ * per-vertex `aSailPin` (0 at top yardarms -> 1 in lower sail belly) so ONLY
+ * actual sailcloth billows in the storm wind while masts, hulls & cannons stay rigid!
+ */
+function addSailBillowAttribute(geometry, origMat) {
+  const pos = geometry.attributes.position;
+  const uv = geometry.attributes.uv;
+  const count = pos.count;
+  const pinArr = new Float32Array(count);
+
+  if (!pos || !uv) {
+    geometry.setAttribute('aSailPin', new THREE.BufferAttribute(pinArr, 1));
+    return;
+  }
+
+  let minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < count; i++) {
+    const y = pos.getY(i);
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const dy = Math.max(maxY - minY, 0.001);
+
+  // Sample baked texture once onto an offscreen 128x128 2D canvas if available
+  let texPixels = null;
+  const texW = 128, texH = 128;
+  const img = origMat?.map?.image;
+  if (img && typeof document !== 'undefined') {
+    try {
+      const c = document.createElement('canvas');
+      c.width = texW;
+      c.height = texH;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, texW, texH);
+      texPixels = ctx.getImageData(0, 0, texW, texH).data;
+    } catch {
+      texPixels = null;
+    }
+  }
+
+  // Group sail Y bands so each mast tier's top edge stays pinned cleanly (vPin = 0)
+  for (let i = 0; i < count; i++) {
+    const relY = (pos.getY(i) - minY) / dy;
+    if (relY < 0.28 || relY > 0.94) continue;
+
+    let isSail = false;
+    if (texPixels) {
+      const u = ((uv.getX(i) % 1) + 1) % 1;
+      const v = ((uv.getY(i) % 1) + 1) % 1;
+      const px = Math.min(texW - 1, Math.floor(u * texW));
+      const py = Math.min(texH - 1, Math.floor((1 - v) * texH));
+      const p4 = (py * texW + px) * 4;
+      const r = texPixels[p4] / 255;
+      const g = texPixels[p4 + 1] / 255;
+      const b = texPixels[p4 + 2] / 255;
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const mx = Math.max(r, g, b);
+      const mn = Math.min(r, g, b);
+      const sat = (mx - mn) / Math.max(mx, 0.001);
+      // Cream/white/grey sailcloth OR bright crimson banner sails above deck
+      isSail = (lum > 0.36 && sat < 0.34) || (r > 0.42 && r > g * 1.45 && relY > 0.34);
+    } else {
+      isSail = relY > 0.34;
+    }
+
+    if (!isSail) continue;
+
+    // 3 repeating vertical sail-tier bands: pin = 0 near top edge of each yardarm band
+    const tierPhase = ((relY - 0.28) / 0.66) * 3.0;
+    const withinTier = tierPhase - Math.floor(tierPhase);
+    // 0 at top edge (withinTier = 1 -> 0), swells smoothly across middle belly & lower foot
+    const fromTop = 1.0 - withinTier;
+    const belly = Math.sin(Math.min(1, fromTop) * Math.PI * 0.85);
+    pinArr[i] = Math.max(0, Math.min(1, belly));
+  }
+
+  geometry.setAttribute('aSailPin', new THREE.BufferAttribute(pinArr, 1));
+}
+
+/**
+ * Full AAA WebGPU/TSL Ship Material Enhancer:
+ *  - Strictly preserves original baked map (sRGB), normalMap, roughnessMap & aoMap
+ *  - Multiplicative storm weathering (0.86, 0.89, 0.94 on wood; storm canvas on bright sails)
+ *  - Triplanar wood-plank grooves, timber grain & cross-hatched woven canvas micro-normals
+ *  - Rain-streak specular roughness variation (0.16..0.28 hull, ~0.55 damp sailcloth)
+ *  - Live physics-driven wind-billowing sails (`positionNode` pinned at yardarms!)
+ */
+function createAAAShipMaterial(origMat, sailTheme, uWindTime, uShipSpeed, bowLocalDir) {
   const baseMap = origMat?.map ?? null;
-  const baseColor = origMat?.color ? origMat.color.clone() : new THREE.Color(0xc8c8c8);
+  if (baseMap) {
+    baseMap.colorSpace = THREE.SRGBColorSpace;
+    baseMap.needsUpdate = true;
+  }
+  if (origMat?.emissiveMap) {
+    origMat.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+    origMat.emissiveMap.needsUpdate = true;
+  }
 
   const sailTintHex =
     sailTheme === 'crimson'
@@ -298,85 +323,100 @@ function createStormShipMaterial(origMat, sailTheme = 'player') {
         : sailTheme === 'boss'
           ? 0x421515
           : 0x5a6470;
-  const sailTargetTint = color(sailTintHex);
+  const sailTargetMult = color(sailTintHex);
 
   const mat = new THREE.MeshStandardNodeMaterial({
     color: 0xffffff,
-    roughness: 0.28,
-    metalness: 0.12,
-    envMapIntensity: 1.55,
+    map: baseMap,
+    normalMap: origMat?.normalMap ?? null,
+    roughnessMap: origMat?.roughnessMap ?? null,
+    aoMap: origMat?.aoMap ?? null,
+    roughness: 0.24,
+    metalness: 0.16,
+    envMapIntensity: 1.85,
     side: THREE.DoubleSide,
   });
 
-  // Procedural wet-wood grain + woven canvas micro-noise in object space
-  const woodFreq = vec3(positionLocal.x.mul(18.0), positionLocal.y.mul(4.5), positionLocal.z.mul(22.0));
-  const grainRaw = mx_noise_float(woodFreq);
-  const plankGrain = grainRaw.mul(0.5).add(0.5);
-  const rainStreak = mx_noise_float(
-    vec3(positionLocal.x.mul(6.5), positionLocal.y.mul(1.8), positionLocal.z.mul(6.5))
-  )
-    .mul(0.5)
-    .add(0.5);
-  const clothWeave = mx_noise_float(
-    vec2(positionLocal.z.mul(36.0), positionLocal.y.mul(36.0))
-  )
-    .mul(0.5)
-    .add(0.5);
-
-  const rawTex = baseMap ? texture(baseMap).rgb : color(baseColor);
+  // Preserve original baked texture pixels 100% — ONLY multiplicative weathering!
+  const rawTex = baseMap ? texture(baseMap).rgb : color(0xc8c8c8);
   const lum = dot(rawTex, vec3(0.2126, 0.7152, 0.0722));
   const maxC = max(max(rawTex.r, rawTex.g), rawTex.b);
   const minC = clamp(min(min(rawTex.r, rawTex.g), rawTex.b), 0.0, 1.0);
   const sat = maxC.sub(minC).div(max(maxC, float(0.001)));
 
-  // Bright low-saturation pixels (cream/white AI sails) weather cleanly to storm canvas
-  const isSailLike = smoothstep(float(0.32), float(0.62), lum).mul(
-    float(1.0).sub(smoothstep(float(0.22), float(0.48), sat))
-  );
-  const timberDarkened = rawTex.mul(float(0.76).add(plankGrain.mul(0.22))).mul(vec3(0.88, 0.92, 0.98));
-  const weatheredSail = mix(rawTex.mul(0.55), sailTargetTint, float(0.78)).mul(
-    float(0.86).add(clothWeave.mul(0.24))
+  // Detect bright low-saturation white/cream AI sails cleanly
+  const isSail = smoothstep(float(0.36), float(0.62), lum).mul(
+    float(1.0).sub(smoothstep(float(0.20), float(0.42), sat))
   );
 
-  // Subtle wet darkening toward the lower hull waterline
-  const wetZone = float(1.0).sub(smoothstep(float(0.2), float(5.5), positionLocal.y));
-  const baseAlbedo = mix(timberDarkened, weatheredSail, isSailLike);
-  const finalAlbedo = mix(baseAlbedo, baseAlbedo.mul(0.62), wetZone.mul(0.55));
+  // Triplanar weights in object/world space for seamless wood planks & woven cloth across curved hulls
+  const absN = abs(normalLocal);
+  const triW = pow(max(absN, vec3(0.001)), vec3(3.0));
+  const triSum = max(triW.x.add(triW.y).add(triW.z), float(0.001));
+  const wX = triW.x.div(triSum);
+  const wY = triW.y.div(triSum);
+  const wZ = triW.z.div(triSum);
 
-  // Rain-drenched specular roughness variation (wet timber glossy, cloth sails matte-damp)
-  const hullRough = mix(float(0.20), float(0.32), rainStreak.mul(0.65).add(plankGrain.mul(0.35)));
-  const sailRough = mix(float(0.42), float(0.58), clothWeave);
-  const finalRough = mix(mix(hullRough, sailRough, isSailLike), float(0.16), wetZone.mul(0.45));
+  // ── Wood-Plank Grooves & Timber Grain (Hull / Deck / Masts) ──
+  const plankFreq = float(64.0);
+  const plankGroove = pow(abs(sin(positionLocal.y.mul(plankFreq))), float(0.35));
+  const grainRaw = mx_noise_float(vec3(positionLocal.x.mul(22.0), positionLocal.y.mul(6.0), positionLocal.z.mul(28.0)));
+  const rainStreak = mx_noise_float(vec3(positionLocal.x.mul(8.5), positionLocal.y.mul(2.2), positionLocal.z.mul(8.5)))
+    .mul(0.5).add(0.5);
 
-  // Subtle procedural micro-normal relief for close-up wet planks & sails
-  const gX = mx_noise_float(woodFreq.add(vec3(0.12, 0.0, 0.0))).sub(grainRaw);
-  const gZ = mx_noise_float(woodFreq.add(vec3(0.0, 0.0, 0.12))).sub(grainRaw);
-  const microPerturb = vec3(gX, float(0.0), gZ).mul(mix(float(0.12), float(0.07), isSailLike));
-  const perturbedNormal = normalize(normalWorld.add(microPerturb));
+  // ── Cross-Hatched Heavy Woven Canvas (Sails & Rigging) ──
+  const weaveU = sin(positionLocal.x.add(positionLocal.z).mul(95.0)).mul(0.5).add(0.5);
+  const weaveV = sin(positionLocal.y.mul(95.0)).mul(0.5).add(0.5);
+  const clothWeave = weaveU.mul(0.5).add(weaveV.mul(0.5));
+  const sailGrime = mx_noise_float(vec2(positionLocal.z.mul(9.0), positionLocal.y.mul(9.0))).mul(0.5).add(0.5);
 
-  mat.colorNode = finalAlbedo;
-  mat.roughnessNode = finalRough;
-  mat.metalnessNode = mix(float(0.18), float(0.04), isSailLike);
-  mat.normalNode = transformNormalToView(perturbedNormal);
+  // Multiplicative storm weathering preserving all original planks, emblems, ropes & carvings
+  const woodAlbedos = rawTex
+    .mul(vec3(0.86, 0.89, 0.94))
+    .mul(float(0.86).add(plankGroove.mul(0.14)).add(grainRaw.mul(0.08)));
+  const sailAlbedos = rawTex
+    .mul(mix(vec3(1.0), sailTargetMult.mul(1.22), float(0.58)))
+    .mul(float(0.88).add(clothWeave.mul(0.12)).sub(sailGrime.mul(0.08)));
 
-  // Optional eerie green spectral rim glow for Cursed Ghost Galleon
+  mat.colorNode = mix(woodAlbedos, sailAlbedos, isSail);
+
+  // Rain-streak specular roughness variation: 0.16..0.28 hull timber, ~0.55 damp canvas
+  const hullRough = mix(float(0.16), float(0.28), rainStreak.mul(0.62).add(plankGroove.mul(0.38)));
+  const sailRough = mix(float(0.48), float(0.62), clothWeave.mul(0.6).add(sailGrime.mul(0.4)));
+  mat.roughnessNode = mix(hullRough, sailRough, isSail);
+  mat.metalnessNode = mix(float(0.20), float(0.04), isSail);
+
+  // Additive triplanar procedural micro-normals in local space -> transformNormalToView (zero double-rotation!)
+  const gX = mx_noise_float(vec3(positionLocal.x.mul(22.0).add(0.14), positionLocal.y.mul(6.0), positionLocal.z.mul(28.0))).sub(grainRaw);
+  const gZ = mx_noise_float(vec3(positionLocal.x.mul(22.0), positionLocal.y.mul(6.0), positionLocal.z.mul(28.0).add(0.14))).sub(grainRaw);
+  const plankEdge = cos(positionLocal.y.mul(plankFreq)).mul(0.075);
+  const woodBump = vec3(gX.mul(0.11).mul(wY.add(wZ)), plankEdge, gZ.mul(0.11).mul(wX.add(wY)));
+  const canvasBump = vec3(weaveU.sub(0.5).mul(0.09), weaveV.sub(0.5).mul(0.09), float(0.0));
+  mat.normalNode = transformNormalToView(normalize(normalLocal.add(mix(woodBump, canvasBump, isSail))));
+
   if (sailTheme === 'ghost') {
-    mat.emissiveNode = color(0x16603b).mul(float(0.18).add(isSailLike.mul(0.24)));
+    mat.emissiveNode = color(0x0d4228).mul(float(0.22).add(isSail.mul(0.20)));
   } else if (sailTheme === 'boss') {
-    mat.emissiveNode = color(0x501208).mul(wetZone.mul(0.22));
+    mat.emissiveNode = color(0x2e0b08).mul(float(0.18).add(isSail.mul(0.12)));
   }
+
+  // ── Live Physics-Driven Wind-Billowing Sails (`positionNode`, pinned at top yardarms!) ──
+  const pin = attribute('aSailPin', 'float');
+  const speedBoost = float(1.0).add(clamp(abs(uShipSpeed).div(float(14.0)), float(0.0), float(1.0)).mul(0.75));
+  const gust = sin(uWindTime.mul(1.85).add(positionLocal.z.mul(6.0))).mul(0.5).add(0.5);
+  const clothWave = sin(uWindTime.mul(5.2).add(positionLocal.y.mul(14.0)).add(positionLocal.x.mul(11.0))).mul(0.0085);
+  const luff = cos(uWindTime.mul(8.6).add(positionLocal.z.mul(24.0))).mul(0.004);
+  const forwardPush = float(0.011).add(gust.mul(0.016)).add(clothWave).add(luff).mul(speedBoost).mul(pin);
+  const uBow = vec3(bowLocalDir.x, bowLocalDir.y, bowLocalDir.z);
+  mat.positionNode = positionLocal.add(uBow.mul(forwardPush));
 
   return mat;
 }
 
-/**
- * Generates evenly spaced hull-perimeter cannon muzzle anchor coordinates and
- * pendulum lantern mount positions in normalized ship local space (+Z = Bow).
- */
-function buildAnchorsForBox(hullBox, cannonsPerSide, hasBowChasers = true) {
+function buildAnchorsForBox(hullBox, cannonsPerSide, hasBowChasers = true, shipDef = null) {
   const size = hullBox.getSize(new THREE.Vector3());
   const halfX = Math.max(2.2, size.x * 0.44);
-  const deckY = Math.max(2.2, hullBox.min.y + size.y * 0.17);
+  const deckY = Math.max(2.2, hullBox.min.y + size.y * 0.19);
   const bowZ = hullBox.max.z;
   const sternZ = hullBox.min.z;
 
@@ -390,7 +430,6 @@ function buildAnchorsForBox(hullBox, cannonsPerSide, hasBowChasers = true) {
   for (let i = 0; i < count; i++) {
     const t = count === 1 ? 0.5 : i / (count - 1);
     const z = gunSpanStart + (gunSpanEnd - gunSpanStart) * t;
-    // Slight hull waist curve (fuller midship, narrower toward bow)
     const arch = 0.88 + 0.14 * Math.sin(t * Math.PI);
     const xOut = halfX * arch + 0.25;
     const yOff = deckY + (1 - t) * size.y * 0.025;
@@ -408,61 +447,32 @@ function buildAnchorsForBox(hullBox, cannonsPerSide, hasBowChasers = true) {
     );
   }
 
-  // Lantern mounts: Bow, Mid-Deck, and elevated Stern Cabin
+  const baseInt = shipDef?.lanternIntensity ?? 17;
   const lanternMounts = [
-    {
-      name: 'BowLantern',
-      mountPos: new THREE.Vector3(0, Math.max(4.5, hullBox.min.y + size.y * 0.25), bowZ - size.z * 0.20),
-      chainLen: 0.68,
-      baseIntensity: 42,
-      phase: 0.4,
-      bulbRadius: 0.26,
-    },
-    {
-      name: 'MidDeckLantern',
-      mountPos: new THREE.Vector3(halfX * 0.58, Math.max(6.2, hullBox.min.y + size.y * 0.34), (bowZ + sternZ) * 0.5),
-      chainLen: 0.68,
-      baseIntensity: 46,
-      phase: 2.1,
-      bulbRadius: 0.28,
-    },
-    {
-      name: 'SternCabinLantern',
-      mountPos: new THREE.Vector3(0, Math.max(8.5, hullBox.min.y + size.y * 0.44), sternZ + size.z * 0.14),
-      chainLen: 0.78,
-      baseIntensity: 56,
-      phase: 4.3,
-      bulbRadius: 0.34,
-    },
+    { name: 'BowLantern', mountPos: new THREE.Vector3(0, Math.max(4.8, hullBox.min.y + size.y * 0.26), bowZ - size.z * 0.20), chainLen: 0.65, baseIntensity: baseInt * 0.9, phase: 0.4, bulbRadius: 0.24 },
+    { name: 'MidDeckLantern', mountPos: new THREE.Vector3(halfX * 0.58, Math.max(6.4, hullBox.min.y + size.y * 0.35), (bowZ + sternZ) * 0.5), chainLen: 0.65, baseIntensity: baseInt, phase: 2.1, bulbRadius: 0.26 },
+    { name: 'SternCabinLantern', mountPos: new THREE.Vector3(0, Math.max(8.8, hullBox.min.y + size.y * 0.44), sternZ + size.z * 0.14), chainLen: 0.72, baseIntensity: Math.min(20, baseInt * 1.05), phase: 4.3, bulbRadius: 0.30 },
   ];
 
   return { portTips, starboardTips, bowTips, lanternMounts };
 }
 
-/**
- * Builds swaying pendulum lanterns mounted to a ship hull.
- * Player ships get real PointLights (3 lights total for Intel Iris Xe);
- * enemy ships use vivid HDR bloom-emissive bulbs + soft additive halo sprites
- * to avoid WebGPU light-count shader recompiles.
- */
 function attachShipLanterns(hullTiltGroup, lanternMounts, options = {}) {
   const {
     isPlayer = true,
-    lightHex = 0xff841f,
-    hdrColor = [5.2, 2.0, 0.36],
+    lanternColors = [0xff841f],
+    lanternHDRs = [[3.5, 1.4, 0.35]],
   } = options;
 
   const chainGeo = new THREE.CylinderGeometry(0.035, 0.035, 1, 6);
-  const ironMat = new THREE.MeshStandardNodeMaterial({
-    color: 0x16181c,
-    roughness: 0.18,
-    metalness: 0.9,
-    envMapIntensity: 1.9,
-  });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.26, metalness: 0.85, envMapIntensity: 1.4 });
   const bulbGeo = new THREE.SphereGeometry(1, 10, 10);
   const capGeo = new THREE.ConeGeometry(1.18, 0.95, 6);
 
-  return lanternMounts.map((cfg) => {
+  return lanternMounts.map((cfg, idx) => {
+    const colorHex = lanternColors[idx % lanternColors.length];
+    const hdrColor = lanternHDRs[idx % lanternHDRs.length];
+
     const pendulumPivot = new THREE.Group();
     pendulumPivot.name = cfg.name;
     pendulumPivot.position.copy(cfg.mountPos);
@@ -478,19 +488,19 @@ function attachShipLanterns(hullTiltGroup, lanternMounts, options = {}) {
 
     let light = null;
     if (isPlayer) {
-      light = new THREE.PointLight(lightHex, cfg.baseIntensity, 32, 2);
+      light = new THREE.PointLight(colorHex, Math.min(20, Math.max(14, cfg.baseIntensity)), 24, 2);
       lanternBody.add(light);
     }
 
-    const bulbMat = new THREE.MeshStandardNodeMaterial({
-      color: 0x000000,
+    const bulbMat = new THREE.MeshStandardMaterial({
+      color: colorHex,
       emissive: new THREE.Color(hdrColor[0], hdrColor[1], hdrColor[2]),
-      emissiveIntensity: 1.0,
+      emissiveIntensity: 0.72,
       roughness: 0.2,
       metalness: 0.0,
     });
     const bulb = new THREE.Mesh(bulbGeo, bulbMat);
-    bulb.scale.setScalar(cfg.bulbRadius * (isPlayer ? 1.0 : 1.35));
+    bulb.scale.setScalar(cfg.bulbRadius * (isPlayer ? 1.0 : 1.25));
     lanternBody.add(bulb);
 
     const cap = new THREE.Mesh(capGeo, ironMat);
@@ -502,39 +512,38 @@ function attachShipLanterns(hullTiltGroup, lanternMounts, options = {}) {
 
     return {
       ...cfg,
+      colorHex,
       pendulumPivot,
       lanternBody,
       light,
       bulb,
       bulbMat,
       hdrColor,
-      swayX: 0,
-      swayZ: 0,
-      velX: 0,
-      velZ: 0,
+      swayX: 0, swayZ: 0, velX: 0, velZ: 0,
       worldPos: new THREE.Vector3(),
     };
   });
 }
 
 /**
- * Loads, clips any AI display pedestal, orients (+Z forward), scales to class
- * length, seats waterline at y=0, injects TSL storm-drenched PBR shaders, and
- * computes dynamic cannon muzzle anchors + swinging lanterns.
+ * Loads, strips embedded white lights, clips AI display plinths, smooths vertex
+ * normals, applies AAA TSL wood/canvas micro-normals + multiplicative storm
+ * weathering + physics-driven wind-billowing sails, submerges keels below y=0,
+ * and mounts distinct ship-specific pendulum lanterns.
  */
 export async function loadEnhancedShip(shipDef, options = {}) {
   const {
     isPlayer = true,
     sailTheme = isPlayer ? 'player' : shipDef.sailTheme || 'crimson',
-    lanternColor = shipDef.lanternColor ?? 0xff841f,
-    lanternHDR = shipDef.lanternHDR ?? [5.2, 2.0, 0.36],
   } = options;
+
+  const lanternColors = shipDef.lanternColors || [shipDef.lanternColor ?? 0xff841f];
+  const lanternHDRs = shipDef.lanternHDRs || [shipDef.lanternHDR ?? [3.5, 1.4, 0.35]];
 
   const gltf = await loadRawGltf(shipDef.modelUrl);
   const modelRoot = gltf.scene.clone(true);
 
-  // CRITICAL: Strip embedded KHR_lights_punctual directional lights (4x intensity=10
-  // white lights per ship = 280+ blinding white sun units across the fleet!)
+  // Strip embedded KHR_lights_punctual directional lights (blinding 4x intensity=10 sun units!)
   const embeddedLightsOrCams = [];
   modelRoot.traverse((obj) => {
     if (obj.isLight || obj.isCamera) embeddedLightsOrCams.push(obj);
@@ -542,6 +551,13 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   for (const node of embeddedLightsOrCams) {
     if (node.parent) node.parent.remove(node);
   }
+
+  // Detect bow forward heading BEFORE applying orientContainer rotation so sail billows straight forward
+  const rotY = detectForwardRotationY(modelRoot, shipDef.rotationOffsetY);
+  const bowLocalDir = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -rotY).normalize();
+
+  const uWindTime = uniform(0);
+  const uShipSpeed = uniform(0);
 
   let primaryHull = null;
   let clippedPedestal = false;
@@ -551,7 +567,6 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     obj.castShadow = true;
     obj.receiveShadow = true;
 
-    // Clone geometry so pedestal clipping never mutates the cached prototype
     let geo = obj.geometry;
     const cutoffY = detectPedestalCutoffY(geo, shipDef.minClipRatio || 0);
     if (cutoffY !== null) {
@@ -560,19 +575,18 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     } else {
       geo = geo.clone();
     }
-    // AI GLB ships ship without vertex normals -> weld & smooth to fix faceted origami shading
-    if (!geo.attributes.normal || !gltf.scene.userData?.hasNormals) {
+    if (!geo.attributes.normal) {
       computeSmoothNormals(geo);
     }
+
+    const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    addSailBillowAttribute(geo, origMat);
     obj.geometry = geo;
 
     if (!primaryHull) primaryHull = obj;
-
-    const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-    obj.material = createStormShipMaterial(origMat, sailTheme);
+    obj.material = createAAAShipMaterial(origMat, sailTheme, uWindTime, uShipSpeed, bowLocalDir);
   });
 
-  // Measure normalized bounding box after pedestal clipping
   modelRoot.updateMatrixWorld(true);
   const rawBox = new THREE.Box3().setFromObject(modelRoot);
   const rawSize = rawBox.getSize(new THREE.Vector3());
@@ -589,17 +603,15 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
   const scaledSize = scaledBox.getSize(new THREE.Vector3());
 
-  const draftRatio = shipDef.draftRatio ?? 0.14;
-  const draftOffset = Math.max(0.6, scaledSize.y * draftRatio);
+  // Submerge keel & lower ~32% of wooden hull physically BELOW y = 0 (true waterline at y = 0)
+  const draftRatio = shipDef.draftRatio ?? 0.125;
+  const draftOffset = Math.max(1.2, scaledSize.y * draftRatio);
   modelRoot.position.set(
     -scaledCenter.x,
     -scaledBox.min.y - draftOffset,
     -scaledCenter.z
   );
   orientContainer.add(modelRoot);
-
-  // Align bow strictly to +Z
-  const rotY = detectForwardRotationY(modelRoot, shipDef.rotationOffsetY);
   orientContainer.rotation.y = rotY;
   orientContainer.updateMatrixWorld(true);
 
@@ -609,21 +621,20 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   const { portTips, starboardTips, bowTips, lanternMounts } = buildAnchorsForBox(
     normalizedBox,
     shipDef.cannonsPerSide || 3,
-    isPlayer
+    isPlayer,
+    shipDef
   );
 
-  // Keep hull half-beam & length strictly matching physical normalized mesh
   const hullTiltGroup = new THREE.Group();
   hullTiltGroup.name = `Hull_${shipDef.id}`;
   hullTiltGroup.add(orientContainer);
 
   const lanterns = attachShipLanterns(hullTiltGroup, lanternMounts, {
     isPlayer,
-    lightHex: lanternColor,
-    hdrColor: lanternHDR,
+    lanternColors,
+    lanternHDRs,
   });
 
-  // Dispose helper for clean ship hot-swapping
   const dispose = () => {
     hullTiltGroup.traverse((obj) => {
       if (obj.isMesh) {
@@ -652,6 +663,9 @@ export async function loadEnhancedShip(shipDef, options = {}) {
       bowTips,
     },
     lanterns,
+    lanternColors,
+    uWindTime,
+    uShipSpeed,
     dispose,
   };
 }

@@ -372,6 +372,7 @@ export async function setupEnvironment(scene) {
 
   const sunbeams = createSunbeams(scene, SUN_DIRECTION);
   const seaStacks = createSeaStacks(scene);
+  seaStacks.visible = false; // Replaced by sculpted ridged horizon mountain silhouettes in world.js
   const seaSpray = createSeaSprayMist(scene);
 
   const tmpBoltDir = new THREE.Vector3();

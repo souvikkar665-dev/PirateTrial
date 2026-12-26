@@ -133,6 +133,8 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       hullGroup: visual.hullGroup,
       wake,
       lanterns: visual.lanterns,
+      uWindTime: visual.uWindTime,
+      uShipSpeed: visual.uShipSpeed,
       portAnchors,
       starboardAnchors,
       dimensions: visual.dimensions,
@@ -151,6 +153,9 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       sinkSide: Math.random() > 0.5 ? 1 : -1,
       respawnTimer: 0,
       smokeTimer: 0,
+      curHeave: 0,
+      curPitch: 0,
+      curRoll: 0,
       hpEl,
       fillEl,
       barHeight: Math.max(15, visual.dimensions.height * 0.72),
@@ -352,20 +357,35 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
 
         world.resolveIslandCollision(e.pivot.position, e.collisionRadius, null);
 
-        // Live Gerstner wave pitch & roll
+        // True 4-point wave-probe naval buoyancy, pitch & roll (zero levitation!)
         const px = e.pivot.position.x;
         const pz = e.pivot.position.z;
-        const halfL = e.dimensions.length * 0.28;
-        const halfB = Math.max(3.5, e.dimensions.beam * 0.35);
-        const hBow = getWaveHeightAt(px + e.forward.x * halfL, pz + e.forward.z * halfL, elapsedTime);
-        const hStern = getWaveHeightAt(px - e.forward.x * halfL, pz - e.forward.z * halfL, elapsedTime);
-        const hPort = getWaveHeightAt(px + e.port.x * halfB, pz + e.port.z * halfB, elapsedTime);
-        const hStbd = getWaveHeightAt(px - e.port.x * halfB, pz - e.port.z * halfB, elapsedTime);
+        const halfLength = Math.max(8.5, e.dimensions.length * 0.38);
+        const halfWidth = Math.max(3.2, e.dimensions.beam * 0.44);
+        const bowY = getWaveHeightAt(px + e.forward.x * halfLength, pz + e.forward.z * halfLength, elapsedTime);
+        const sternY = getWaveHeightAt(px - e.forward.x * halfLength, pz - e.forward.z * halfLength, elapsedTime);
+        const portY = getWaveHeightAt(px + e.port.x * halfWidth, pz + e.port.z * halfWidth, elapsedTime);
+        const starboardY = getWaveHeightAt(px - e.port.x * halfWidth, pz - e.port.z * halfWidth, elapsedTime);
 
-        e.pivot.position.y = (hBow + hStern + hPort + hStbd) * 0.25 - 0.1;
+        const heaveFactor = e.def.heaveFactor ?? 0.80;
+        const shipDraftOffset = e.def.shipDraftOffset ?? 0.24;
+        const targetHeave = (bowY + sternY + portY + starboardY) * 0.25 * heaveFactor - shipDraftOffset;
+        const targetPitch = THREE.MathUtils.clamp(-Math.atan2(bowY - sternY, halfLength * 2) * 1.15, -0.28, 0.28);
+        const targetRoll = THREE.MathUtils.clamp(Math.atan2(portY - starboardY, halfWidth * 2) * 1.25, -0.30, 0.30);
+
+        const damp = 1 - Math.exp(-dt * 2.8);
+        e.curHeave += (targetHeave - e.curHeave) * damp;
+        e.curPitch += (targetPitch - e.curPitch) * damp;
+        e.curRoll += (targetRoll - e.curRoll) * damp;
+
+        e.pivot.position.y = e.curHeave;
         e.pivot.rotation.y = e.heading;
-        e.hullGroup.rotation.x = -Math.atan2(hBow - hStern, halfL * 2) * 0.72;
-        e.hullGroup.rotation.z = Math.atan2(hPort - hStbd, halfB * 2) * 0.78;
+        e.hullGroup.rotation.x = e.curPitch;
+        e.hullGroup.rotation.z = e.curRoll;
+
+        // Drive live wind-billowing sails on enemy warships
+        if (e.uWindTime) e.uWindTime.value = elapsedTime;
+        if (e.uShipSpeed) e.uShipSpeed.value = e.speed;
 
         // Flicker emissive enemy lanterns
         const flick = 0.92 + Math.sin(elapsedTime * 7.5 + e.id * 1.9) * 0.12;

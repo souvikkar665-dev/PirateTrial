@@ -11,7 +11,7 @@ import {
 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { sampleOceanHeight } from './ocean.js';
+import { getWaveHeightAt } from './ocean.js';
 import { loadEnhancedShip } from './shipEnhancer.js';
 import { TUTORIAL_SHIP_DEF } from './gameState.js';
 
@@ -199,14 +199,14 @@ async function buildTutorialShipVisual() {
     hullTiltGroup.rotation.y = Math.PI / 2;
   }
 
-  // 3 swinging amber lanterns
+  // 3 swinging amber lanterns (intensity 16–20, distance 24)
   const lanternConfigs = [
-    { name: 'BowLantern', mountPos: new THREE.Vector3(0, 6.9 - draftOffset, 12.2), chainLen: 0.72, baseIntensity: 42, phase: 0.4, bulbRadius: 0.27 },
-    { name: 'MidDeckLantern', mountPos: new THREE.Vector3(2.65, 9.6 - draftOffset, 0.2), chainLen: 0.68, baseIntensity: 46, phase: 2.1, bulbRadius: 0.29 },
-    { name: 'SternCabinLantern', mountPos: new THREE.Vector3(0, 14.1 - draftOffset, -16.1), chainLen: 0.80, baseIntensity: 54, phase: 4.3, bulbRadius: 0.35 },
+    { name: 'BowLantern', mountPos: new THREE.Vector3(0, 6.9 - draftOffset, 12.2), chainLen: 0.72, baseIntensity: 16, phase: 0.4, bulbRadius: 0.24 },
+    { name: 'MidDeckLantern', mountPos: new THREE.Vector3(2.65, 9.6 - draftOffset, 0.2), chainLen: 0.68, baseIntensity: 18, phase: 2.1, bulbRadius: 0.26 },
+    { name: 'SternCabinLantern', mountPos: new THREE.Vector3(0, 14.1 - draftOffset, -16.1), chainLen: 0.80, baseIntensity: 20, phase: 4.3, bulbRadius: 0.30 },
   ];
   const chainGeo = new THREE.CylinderGeometry(0.035, 0.035, 1, 6);
-  const ironMat = new THREE.MeshStandardNodeMaterial({ color: 0x16181c, roughness: 0.18, metalness: 0.9, envMapIntensity: 1.9 });
+  const ironMat = new THREE.MeshStandardNodeMaterial({ color: 0x16181c, roughness: 0.22, metalness: 0.85, envMapIntensity: 1.5 });
   const bulbGeo = new THREE.SphereGeometry(1, 14, 14);
   const capGeo = new THREE.ConeGeometry(1.18, 0.95, 6);
   const lanterns = lanternConfigs.map((cfg) => {
@@ -220,11 +220,11 @@ async function buildTutorialShipVisual() {
     const lanternBody = new THREE.Group();
     lanternBody.position.y = -cfg.chainLen;
     pendulumPivot.add(lanternBody);
-    const light = new THREE.PointLight(0xff841f, cfg.baseIntensity, 28, 2);
+    const light = new THREE.PointLight(0xff841f, cfg.baseIntensity, 24, 2);
     lanternBody.add(light);
     const bulbMat = new THREE.MeshStandardNodeMaterial({
-      color: 0x000000,
-      emissive: new THREE.Color(5.2, 2.0, 0.36),
+      color: 0xff841f,
+      emissive: new THREE.Color(3.6, 1.45, 0.35),
       roughness: 0.2,
     });
     const bulb = new THREE.Mesh(bulbGeo, bulbMat);
@@ -237,12 +237,13 @@ async function buildTutorialShipVisual() {
     hullTiltGroup.add(pendulumPivot);
     return {
       ...cfg,
+      colorHex: 0xff841f,
       pendulumPivot,
       lanternBody,
       light,
       bulb,
       bulbMat,
-      hdrColor: [5.2, 2.0, 0.36],
+      hdrColor: [3.6, 1.45, 0.35],
       swayX: 0,
       swayZ: 0,
       velX: 0,
@@ -338,22 +339,20 @@ export async function loadShip(scene, initialOptions = {}) {
   const prevPos = shipPivot.position.clone();
   const deltaPos = new THREE.Vector3();
 
-  // Dynamic buoyancy & ocean wake dimensions updated cleanly on ship swap
-  let bowLocalZ = 6.4;
-  let sternLocalZ = -11.0;
-  let halfBeam = 4.0;
-  let wakeHalfBeam = 4.1;
-  let wakeHalfLen = 9.2;
+  // Dynamic 4-point wave-probe hull span & waterline wake metrics synced on swap
+  let halfLength = 14.0;
+  let halfWidth = 4.2;
+  let wakeHalfBeam = 3.9;
+  let wakeHalfLen = 10.5;
   let collisionRadius = 7.5;
 
   const syncHullMetrics = (vis, def) => {
     const len = vis.dimensions.length || def.length || 35;
     const beam = vis.dimensions.beam || len * 0.35;
-    bowLocalZ = len * 0.24;
-    sternLocalZ = -len * 0.30;
-    halfBeam = Math.max(3.2, beam * 0.36);
-    wakeHalfBeam = Math.max(3.4, beam * 0.42);
-    wakeHalfLen = Math.max(7.2, len * 0.28);
+    halfLength = Math.max(8.5, len * 0.38);
+    halfWidth = Math.max(3.0, beam * 0.44);
+    wakeHalfBeam = Math.max(3.2, beam * 0.44);
+    wakeHalfLen = Math.max(7.6, len * 0.36);
     collisionRadius = Math.max(6.2, beam * 0.65);
   };
   syncHullMetrics(currentVisual, currentDef);
@@ -365,6 +364,8 @@ export async function loadShip(scene, initialOptions = {}) {
 
   let collisionResolver = null;
   let onSwapCallback = null;
+  let onRockImpactCallback = null;
+  let rockImpactCooldown = 0;
 
   const shipController = {
     position: shipPivot.position,
@@ -389,6 +390,9 @@ export async function loadShip(scene, initialOptions = {}) {
     },
     setCollisionResolver(fn) {
       collisionResolver = fn;
+    },
+    setOnRockImpactCallback(fn) {
+      onRockImpactCallback = fn;
     },
     setOnSwapCallback(fn) {
       onSwapCallback = fn;
@@ -457,8 +461,11 @@ export async function loadShip(scene, initialOptions = {}) {
       wakeHalfLen,
     }),
     getLanternWorldPositions: () => currentVisual.lanterns.map((l) => l.worldPos),
+    getLanternColors: () => currentVisual.lanterns.map((l) => l.colorHex ?? 0xff841f),
+    getSpeed: () => speed,
     update(elapsedTime, delta) {
       prevPos.copy(shipPivot.position);
+      if (rockImpactCooldown > 0) rockImpactCooldown = Math.max(0, rockImpactCooldown - delta);
 
       const maxSpd = currentDef.maxSpeed ?? 13.5;
       const revSpd = currentDef.reverseSpeed ?? 5.5;
@@ -491,30 +498,48 @@ export async function loadShip(scene, initialOptions = {}) {
       shipPivot.position.z += velocity.z * delta;
 
       if (collisionResolver) {
-        const hit = collisionResolver(shipPivot.position, collisionRadius, velocity);
-        if (hit) {
-          speed *= 0.45;
+        const hitInfo = collisionResolver(shipPivot.position, collisionRadius, velocity);
+        if (hitInfo && (hitInfo === true || hitInfo.hit)) {
+          const impactSpeed = typeof hitInfo === 'object' ? (hitInfo.impactSpeed || Math.abs(speed)) : Math.abs(speed);
+          if (impactSpeed > 1.8 && rockImpactCooldown <= 0 && onRockImpactCallback) {
+            rockImpactCooldown = 0.55;
+            onRockImpactCallback(hitInfo.impactPos || shipPivot.position.clone(), impactSpeed);
+          }
+          // Slide smoothly along cliff walls while losing forward punch on hard impacts
+          speed *= impactSpeed > 4.0 ? 0.42 : 0.72;
         }
       }
 
-      // Live Gerstner buoyancy
-      const hullMidZ = (bowLocalZ + sternLocalZ) * 0.5;
-      const hullLenSpan = bowLocalZ - sternLocalZ;
+      // True 4-point wave-probe naval buoyancy (Bow, Stern, Port +X, Starboard -X)
       const px = shipPivot.position.x;
       const pz = shipPivot.position.z;
-      const hBow = sampleOceanHeight(px + forward.x * bowLocalZ, pz + forward.z * bowLocalZ, elapsedTime);
-      const hStern = sampleOceanHeight(px + forward.x * sternLocalZ, pz + forward.z * sternLocalZ, elapsedTime);
-      const hMidX = px + forward.x * hullMidZ;
-      const hMidZ = pz + forward.z * hullMidZ;
-      const hPort = sampleOceanHeight(hMidX + port.x * halfBeam, hMidZ + port.z * halfBeam, elapsedTime);
-      const hStbd = sampleOceanHeight(hMidX + starboard.x * halfBeam, hMidZ + starboard.z * halfBeam, elapsedTime);
-      const hCenter = sampleOceanHeight(hMidX, hMidZ, elapsedTime);
+      const shipLength = halfLength * 2;
+      const shipWidth = halfWidth * 2;
+      const bowY = getWaveHeightAt(px + forward.x * halfLength, pz + forward.z * halfLength, elapsedTime);
+      const sternY = getWaveHeightAt(px - forward.x * halfLength, pz - forward.z * halfLength, elapsedTime);
+      const portY = getWaveHeightAt(px + port.x * halfWidth, pz + port.z * halfWidth, elapsedTime);
+      const starboardY = getWaveHeightAt(px - port.x * halfWidth, pz - port.z * halfWidth, elapsedTime);
 
-      const targetHeave = (hBow + hStern + hPort + hStbd + hCenter * 2) / 6 - 0.12;
+      // Zero positive levitation: keel rides submerged below y=0 with gentle 0.55x heave damping on small hulls
+      const heaveFactor = currentDef.heaveFactor ?? 0.80;
+      const shipDraftOffset = currentDef.shipDraftOffset ?? 0.26;
+      const avgWaveY = (bowY + sternY + portY + starboardY) * 0.25;
+      const targetHeave = avgWaveY * heaveFactor - shipDraftOffset;
+
+      // Dynamic bow climb/dive pitch (-atan2 puts +Z bow UP when bowY > sternY)
       const throttlePitch = -THREE.MathUtils.clamp(speed / maxSpd, -0.3, 1.0) * 0.032;
-      const targetPitch = -Math.atan2(hBow - hStern, hullLenSpan) * 0.85 + throttlePitch;
+      const targetPitch = THREE.MathUtils.clamp(
+        -Math.atan2(bowY - sternY, shipLength) * 1.15 + throttlePitch,
+        -0.28,
+        0.28
+      );
+      // Dynamic sea-swell roll (+atan2 puts +X port UP when portY > starboardY) + turn banking
       const turnHeel = turnRate * Math.min(Math.abs(speed) / 6.0 + 0.3, 1.3) * 0.24;
-      const targetRoll = Math.atan2(hPort - hStbd, halfBeam * 2) * 0.88 + turnHeel;
+      const targetRoll = THREE.MathUtils.clamp(
+        Math.atan2(portY - starboardY, shipWidth) * 1.25 + turnHeel,
+        -0.30,
+        0.30
+      );
 
       const springK = 26.0;
       const springC = 5.4;
@@ -540,9 +565,14 @@ export async function loadShip(scene, initialOptions = {}) {
       velocity.y = delta > 0 ? deltaPos.y / delta : 0;
 
       if (currentVisual.uWindTime) {
-        const windGust = 0.88 + Math.sin(elapsedTime * 1.1) * 0.16 + Math.sin(elapsedTime * 2.7) * 0.08;
         currentVisual.uWindTime.value = elapsedTime;
+      }
+      if (currentVisual.uWindStrength) {
+        const windGust = 0.88 + Math.sin(elapsedTime * 1.1) * 0.16 + Math.sin(elapsedTime * 2.7) * 0.08;
         currentVisual.uWindStrength.value = windGust + Math.max(0, speed) * 0.045;
+      }
+      if (currentVisual.uShipSpeed) {
+        currentVisual.uShipSpeed.value = speed;
       }
 
       const pitchVel = (currentPitch - prevPitch) / Math.max(delta, 0.001) + recoilPitchVel;
@@ -571,7 +601,7 @@ export async function loadShip(scene, initialOptions = {}) {
 
         if (l.light) l.light.intensity = l.baseIntensity * flicker;
         l.bulb.scale.setScalar(l.bulbRadius * (0.94 + flicker * 0.06));
-        const hdr = l.hdrColor || [5.2, 2.0, 0.36];
+        const hdr = l.hdrColor || [3.5, 1.4, 0.35];
         l.bulbMat.emissive.setRGB(hdr[0] * flicker, hdr[1] * flicker, hdr[2] * flicker);
         l.lanternBody.getWorldPosition(l.worldPos);
       }

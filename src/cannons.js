@@ -821,6 +821,100 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     }
   }
 
+  function spawnDebrisBurst(worldPos, kind = 'rock') {
+    const s = _state;
+    const count = kind === 'wood' ? 28 : 24;
+    const spPos = new Float32Array(count * 2 * 3);
+    const spCol = new Float32Array(count * 2 * 3);
+    const spAlpha = new Float32Array(count * 2);
+    const spData = [];
+
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 6 + Math.random() * 16;
+      const vx = Math.cos(ang) * spd * 0.75;
+      const vy = 4 + Math.random() * 12;
+      const vz = Math.sin(ang) * spd * 0.75;
+      spData.push({ x: worldPos.x, y: worldPos.y, z: worldPos.z, vx, vy, vz, maxLife: 0.45 + Math.random() * 0.55 });
+
+      const p6 = i * 6;
+      if (kind === 'tree') {
+        // Dark emerald-olive leaves + brown wood splinters
+        const isLeaf = i % 3 !== 0;
+        spCol[p6] = isLeaf ? 0.24 : 0.42;
+        spCol[p6 + 1] = isLeaf ? 0.56 : 0.28;
+        spCol[p6 + 2] = isLeaf ? 0.18 : 0.12;
+      } else if (kind === 'wood') {
+        // Bright impact sparks + splintered oak
+        const isSpark = i % 2 === 0;
+        spCol[p6] = isSpark ? 2.6 : 0.55;
+        spCol[p6 + 1] = isSpark ? 1.5 : 0.34;
+        spCol[p6 + 2] = isSpark ? 0.45 : 0.16;
+      } else {
+        // Stone sparks + grey basalt dust
+        const isSpark = i % 3 === 0;
+        spCol[p6] = isSpark ? 2.4 : 0.52;
+        spCol[p6 + 1] = isSpark ? 1.65 : 0.58;
+        spCol[p6 + 2] = isSpark ? 0.65 : 0.62;
+      }
+      spCol[p6 + 3] = spCol[p6] * 0.55;
+      spCol[p6 + 4] = spCol[p6 + 1] * 0.55;
+      spCol[p6 + 5] = spCol[p6 + 2] * 0.55;
+      spAlpha[i * 2] = 0.95;
+      spAlpha[i * 2 + 1] = 0.0;
+    }
+
+    const spGeo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(spPos, 3);
+    const alphaAttr = new THREE.BufferAttribute(spAlpha, 1);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    alphaAttr.setUsage(THREE.DynamicDrawUsage);
+    spGeo.setAttribute('position', posAttr);
+    spGeo.setAttribute('aColor', new THREE.BufferAttribute(spCol, 3));
+    spGeo.setAttribute('aAlpha', alphaAttr);
+    const spMat = new THREE.LineBasicNodeMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: kind === 'tree' ? THREE.NormalBlending : THREE.AdditiveBlending,
+    });
+    spMat.fragmentNode = vec4(attribute('aColor', 'vec3'), attribute('aAlpha', 'float'));
+    const spLines = new THREE.LineSegments(spGeo, spMat);
+    spLines.frustumCulled = false;
+    spLines.renderOrder = 6;
+    s.scene.add(spLines);
+    s.sparkBursts.push({ lines: spLines, geo: spGeo, mat: spMat, posAttr, alphaAttr, data: spData, age: 0, maxAge: 1.0 });
+
+    // Accompanying dust / leaf cloud puff
+    const puffColor = kind === 'tree' ? 0x2d4a26 : kind === 'wood' ? 0x614c38 : 0x566068;
+    for (let i = 0; i < 3; i++) {
+      const smMat = new THREE.SpriteMaterial({
+        map: s.smokeTex,
+        color: puffColor,
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false,
+      });
+      const sm = new THREE.Sprite(smMat);
+      sm.position.copy(worldPos).add(new THREE.Vector3((Math.random() - 0.5) * 2.2, Math.random() * 1.4, (Math.random() - 0.5) * 2.2));
+      const sz = 1.6 + Math.random() * 1.3;
+      sm.scale.set(sz, sz, 1);
+      sm.renderOrder = 4;
+      s.scene.add(sm);
+      s.smokePuffs.push({
+        sprite: sm,
+        mat: smMat,
+        vx: (Math.random() - 0.5) * 3.8,
+        vy: 1.8 + Math.random() * 2.4,
+        vz: (Math.random() - 0.5) * 3.8,
+        age: 0,
+        maxAge: 1.6 + Math.random() * 0.6,
+        startSize: sz,
+        endSize: sz * 2.8,
+        baseOpacity: 0.45,
+      });
+    }
+  }
+
   return {
     portCannons,
     starboardCannons,
@@ -832,6 +926,7 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     fireSingleCannon,
     rebindShipCannons,
     spawnExternalBurst,
+    spawnDebrisBurst,
     setLocked: (locked) => {
       _state.locked = locked;
     },

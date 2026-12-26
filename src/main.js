@@ -210,6 +210,19 @@ async function init() {
     onBarrelExplosion: (pos) => cannons.spawnExternalBurst(pos, 1.85, 0, true),
   });
   ship.setCollisionResolver(world.resolveIslandCollision);
+  ship.setOnRockImpactCallback((impactPos, impactSpeed) => {
+    cannons.spawnDebrisBurst(impactPos, 'wood');
+    storm.playRockCrunch(impactSpeed);
+    ship.applyRecoilImpulse((Math.random() > 0.5 ? 1 : -1) * Math.min(0.22, impactSpeed * 0.025), -0.06);
+    if (gameState.state.mode === 'main' && !gameState.state.inSafeZone && impactSpeed > 3.2) {
+      const dmg = Math.max(8, Math.round(impactSpeed * 4.5));
+      const dead = gameState.damagePlayer(dmg, elapsedTime);
+      gameState.showToast(`Hull scraped rocks! -${dmg} HP`, 'warn', 2.0);
+      if (dead) respawnAtHarbor();
+    } else if (impactSpeed > 4.0) {
+      gameState.showToast('Watch the jagged rocks!', 'warn', 1.8);
+    }
+  });
 
   // 3. 4-Tier Enemy Warship Fleet
   setLoadingLabel('Summoning storm raiders…');
@@ -229,7 +242,7 @@ async function init() {
     cannons.rebindShipCannons(updatedShip, muzzleData);
   });
 
-  // Connect player cannonball hits -> floating explosive barrels + enemy warships
+  // Connect player cannonball hits -> powder barrels, enemy ships, rocks & jungle trees
   cannons.setCombatHooks({
     onVolleyFired: () => gameState.recordTutorialVolley(),
     onProjectileHitCheck: (proj, elapsed) => {
@@ -237,6 +250,11 @@ async function init() {
         return true;
       }
       if (enemies.checkProjectileHit(proj, elapsed, proj.damage || 60)) {
+        return true;
+      }
+      const envHit = world.checkEnvironmentHit(proj);
+      if (envHit) {
+        cannons.spawnDebrisBurst(envHit.pos, envHit.type);
         return true;
       }
       return false;
@@ -360,13 +378,23 @@ async function init() {
 
     const motion = ship.getMotionState();
     const lanternPositions = ship.getLanternWorldPositions();
+    const lanternColors = ship.getLanternColors();
 
-    storm.update(elapsedTime, delta, camera, motion.position, lanternPositions);
+    storm.update(elapsedTime, delta, camera, motion.position, lanternPositions, motion.speed);
     const lightning = storm.getLightningStrength();
     const lightningPos = storm.getLightningPosition();
 
     env.update(elapsedTime, lightning, motion.position, lightningPos);
-    ocean.update(elapsedTime, lightning, lightningPos, env.fog.color, motion, lanternPositions, lanternFlicker);
+    ocean.update(
+      elapsedTime,
+      lightning,
+      lightningPos,
+      env.fog.color,
+      motion,
+      lanternPositions,
+      lanternFlicker,
+      lanternColors
+    );
 
     // ── Sync Minimal Naval HUD ──
     const hud = getCannonHUDState();

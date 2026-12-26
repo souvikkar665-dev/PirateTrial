@@ -51,6 +51,11 @@ class ThunderAudio {
     this.rollingBuffer = null;
     this.enabled = false;
     this._unlockAttached = false;
+    this._waterNodesReady = false;
+    this._swellGain = null;
+    this._bowGain = null;
+    this._bowBP = null;
+    this._splashTimer = 1.6;
     this.initAutoplay();
   }
 
@@ -71,6 +76,7 @@ class ThunderAudio {
     }
 
     this.enabled = true;
+    this._initWaterAudioLoops();
     this.ctx.resume().catch(() => {});
 
     // Silent invisible fallback resuming AudioContext on first user gesture if autoplay suspended it
@@ -88,6 +94,156 @@ class ThunderAudio {
       window.addEventListener('wheel', resumeSilent, opts);
     }
     return true;
+  }
+
+  /**
+   * Speed-reactive continuous ocean swell wash + rushing bow-wave hiss
+   * (600Hz–1800Hz filtered noise) routed automatically through compressor.
+   */
+  _initWaterAudioLoops() {
+    if (this._waterNodesReady || !this.ctx || !this.compressor || !this.rollingBuffer) return;
+    this._waterNodesReady = true;
+    const now = this.ctx.currentTime;
+
+    // Continuous deep ocean swell wash
+    const swellSrc = this.ctx.createBufferSource();
+    swellSrc.buffer = this.rollingBuffer;
+    swellSrc.loop = true;
+    const swellLP = this.ctx.createBiquadFilter();
+    swellLP.type = 'lowpass';
+    swellLP.frequency.setValueAtTime(240, now);
+    swellLP.Q.setValueAtTime(0.6, now);
+    const swellGain = this.ctx.createGain();
+    swellGain.gain.setValueAtTime(0.08, now);
+    swellSrc.connect(swellLP);
+    swellLP.connect(swellGain);
+    swellGain.connect(this.compressor);
+    swellSrc.start(now);
+
+    // Rushing bow-wave water hiss (600Hz–1800Hz bandpass white/rolling noise)
+    const bowSrc = this.ctx.createBufferSource();
+    bowSrc.buffer = this.whiteBuffer;
+    bowSrc.loop = true;
+    const bowBP = this.ctx.createBiquadFilter();
+    bowBP.type = 'bandpass';
+    bowBP.frequency.setValueAtTime(750, now);
+    bowBP.Q.setValueAtTime(0.85, now);
+    const bowGain = this.ctx.createGain();
+    bowGain.gain.setValueAtTime(0.008, now);
+    bowSrc.connect(bowBP);
+    bowBP.connect(bowGain);
+    bowGain.connect(this.compressor);
+    bowSrc.start(now);
+
+    this._swellGain = swellGain;
+    this._bowGain = bowGain;
+    this._bowBP = bowBP;
+  }
+
+  updateWaterAudio(shipSpeed = 0, dt = 0.016, elapsedTime = 0) {
+    if (!this.ctx || !this._waterNodesReady || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const absSpd = Math.abs(shipSpeed);
+    const spdNorm = THREE.MathUtils.clamp(absSpd / 18.0, 0.0, 1.0);
+
+    // Ambient ocean swell wash breathing with storm rollers
+    const swellWave = 0.5 + 0.5 * Math.sin(elapsedTime * 0.52);
+    const targetSwell = 0.065 + swellWave * 0.055 + spdNorm * 0.06;
+    this._swellGain.gain.setTargetAtTime(targetSwell, now, 0.18);
+
+    // Rushing bow-wave water hiss (600Hz -> 1800Hz dynamically scaled by shipSpeed)
+    const bowFreq = 600 + spdNorm * 1200 + swellWave * 140;
+    const bowVol = 0.006 + spdNorm * spdNorm * 0.095;
+    this._bowBP.frequency.setTargetAtTime(bowFreq, now, 0.14);
+    this._bowGain.gain.setTargetAtTime(bowVol, now, 0.16);
+
+    // Periodic hull-slap splash thumps scaled dynamically by shipSpeed
+    if (absSpd > 2.8) {
+      this._splashTimer -= dt * (0.65 + spdNorm * 1.45);
+      if (this._splashTimer <= 0) {
+        this._splashTimer = 1.6 + Math.random() * 1.8;
+        this._playHullSplashThump(spdNorm);
+      }
+    }
+  }
+
+  _playHullSplashThump(spdNorm) {
+    const now = this.ctx.currentTime;
+    // Wet foam burst
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.brownBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(220 + spdNorm * 320, now);
+    bp.Q.setValueAtTime(0.9, now);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.11 + spdNorm * 0.18, now + 0.035);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.compressor);
+    src.start(now, Math.random() * 1.2);
+    src.stop(now + 0.46);
+
+    // Low wooden bow thump
+    const thud = this.ctx.createOscillator();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(88 + spdNorm * 24, now);
+    thud.frequency.exponentialRampToValueAtTime(34, now + 0.22);
+    const tg = this.ctx.createGain();
+    tg.gain.setValueAtTime(0.0001, now);
+    tg.gain.linearRampToValueAtTime(0.08 + spdNorm * 0.12, now + 0.015);
+    tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    thud.connect(tg);
+    tg.connect(this.compressor);
+    thud.start(now);
+    thud.stop(now + 0.28);
+  }
+
+  /**
+   * Synthesizes heavy wood-on-stone crunch when ship hull scrapes rocky cliffs.
+   */
+  playRockCrunch(impactSpeed = 6) {
+    if (!this.ctx || !this.compressor || !this.whiteBuffer) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+    const now = this.ctx.currentTime;
+    const scale = THREE.MathUtils.clamp(impactSpeed / 14, 0.35, 1.0);
+
+    // Splintering wood crack
+    const crack = this.ctx.createBufferSource();
+    crack.buffer = this.whiteBuffer;
+    const cBP = this.ctx.createBiquadFilter();
+    cBP.type = 'bandpass';
+    cBP.frequency.setValueAtTime(680, now);
+    cBP.frequency.exponentialRampToValueAtTime(190, now + 0.34);
+    cBP.Q.setValueAtTime(1.1, now);
+    const cGain = this.ctx.createGain();
+    cGain.gain.setValueAtTime(0.0001, now);
+    cGain.gain.linearRampToValueAtTime(0.68 * scale, now + 0.012);
+    cGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+    crack.connect(cBP);
+    cBP.connect(cGain);
+    cGain.connect(this.compressor);
+    crack.start(now, Math.random() * 0.8);
+    crack.stop(now + 0.42);
+
+    // Grinding rock bass scrape
+    const grind = this.ctx.createBufferSource();
+    grind.buffer = this.brownBuffer;
+    const gLP = this.ctx.createBiquadFilter();
+    gLP.type = 'lowpass';
+    gLP.frequency.setValueAtTime(160, now);
+    gLP.frequency.exponentialRampToValueAtTime(52, now + 0.65);
+    const gGain = this.ctx.createGain();
+    gGain.gain.setValueAtTime(0.0001, now);
+    gGain.gain.linearRampToValueAtTime(0.85 * scale, now + 0.025);
+    gGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.68);
+    grind.connect(gLP);
+    gLP.connect(gGain);
+    gGain.connect(this.compressor);
+    grind.start(now, Math.random() * 0.8);
+    grind.stop(now + 0.72);
   }
 
   unlock() {
@@ -613,6 +769,7 @@ export function createStorm(scene, env) {
     audioCtx: thunderAudio.ctx,
     masterCompressor: thunderAudio.compressor,
     unlockAudio: () => thunderAudio.unlock(),
+    playRockCrunch: (impactSpeed) => thunderAudio.playRockCrunch(impactSpeed),
     triggerLightning: (force, shipPos, camera) => {
       if (camera) camera.getWorldDirection(camForward);
       triggerLightning(force, shipPos, camera ? camForward : null);
@@ -620,10 +777,11 @@ export function createStorm(scene, env) {
     getLightningStrength: () => currentLightningStrength,
     getLightningPosition: () => lightningLight.position,
     isAudioEnabled: () => thunderAudio.enabled,
-    update(elapsedTime, delta, camera, shipPos = null, lanternPositions = null) {
+    update(elapsedTime, delta, camera, shipPos = null, lanternPositions = null, shipSpeed = 0) {
       latestElapsedTime = elapsedTime;
       uTime.value = elapsedTime;
       uCameraPos.value.copy(camera.position);
+      thunderAudio.updateWaterAudio(shipSpeed, delta, elapsedTime);
 
       if (lanternPositions && lanternPositions.length >= 3) {
         uLantern0.value.copy(lanternPositions[0]);

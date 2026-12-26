@@ -27,6 +27,15 @@ public/models/jacaranda/textures/jacaranda_tree_leaves_arm_2k.jpg
 public/models/jacaranda/textures/jacaranda_tree_leaves_nor_gl_2k.jpg
 public/models/jacaranda/textures/jacaranda_tree_trunk_arm_2k.jpg
 
+# Unused Poly Haven ground texture source files (only diff_2k.jpg, arm_2k.jpg & nor_gl_2k.exr are used)
+public/textures/*/*.bin
+public/textures/*/*.blend
+public/textures/*/*.gltf
+public/textures/*/textures/*_ao_2k.jpg
+public/textures/*/textures/*_disp_2k.png
+public/textures/*/textures/*_mask_2k.png
+public/textures/*/textures/*_rough_2k.exr
+
 # Logs and OS files
 *.log
 .DS_Store
