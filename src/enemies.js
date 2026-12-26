@@ -1,0 +1,446 @@
+import * as THREE from 'three/webgpu';
+import { getWaveHeightAt } from './ocean.js';
+import { spawnOceanSplash } from './splash.js';
+import { loadEnhancedShip } from './shipEnhancer.js';
+import { ENEMY_TIERS, HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
+
+const GRAVITY = 14.5;
+
+/**
+ * Enemy Fleet Roster across all 4 escalating tiers:
+ *  - 2x Tier 1 Crimson Corsair Cutter (patrols near islands in pairs)
+ *  - 2x Tier 2 Marauder Gun-Brig (circles player for broadsides)
+ *  - 1x Tier 3 Cursed Ghost Galleon (heavy eerie green-lit galleon)
+ *  - 1x Tier 4 Boss Leviathan Pirate Dreadnought (colossal outer-storm boss)
+ */
+const SPAWN_MANIFEST = [
+  { tierIdx: 0, x: 165, z: -200, patrolRadius: 75, patrolAngle: 0.4 },
+  { tierIdx: 0, x: 195, z: -155, patrolRadius: 75, patrolAngle: 1.8 },
+  { tierIdx: 1, x: -245, z: -165, patrolRadius: 95, patrolAngle: 2.3 },
+  { tierIdx: 1, x: 265, z: 195, patrolRadius: 95, patrolAngle: 0.9 },
+  { tierIdx: 2, x: -315, z: 235, patrolRadius: 110, patrolAngle: 4.1 },
+  { tierIdx: 3, x: 105, z: 385, patrolRadius: 130, patrolAngle: 5.0 },
+];
+
+function createWakeQuad(width, length) {
+  const geo = new THREE.PlaneGeometry(width, length);
+  geo.rotateX(-Math.PI / 2);
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createLinearGradient(0, 0, 0, 128);
+  g.addColorStop(0.0, 'rgba(205, 224, 238, 0.45)');
+  g.addColorStop(0.35, 'rgba(180, 206, 226, 0.24)');
+  g.addColorStop(1.0, 'rgba(140, 174, 200, 0.0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(22, 0);
+  ctx.lineTo(42, 0);
+  ctx.lineTo(62, 128);
+  ctx.lineTo(2, 128);
+  ctx.closePath();
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.65,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(0, 0.22, -length * 0.56);
+  mesh.renderOrder = 2;
+  return mesh;
+}
+
+/**
+ * Spawns and manages all 4 tiers of patrolling enemy warships, their live
+ * Gerstner buoyancy, AI broadside combat, world-space HP bars, fiery sinking
+ * cinematics, gold/crate drops, and respawns.
+ */
+export async function createEnemies(scene, gameState, world, hooks = {}) {
+  const hpOverlay = document.getElementById('enemy-hp-overlay');
+  const group = new THREE.Group();
+  group.name = 'EnemyWarshipFleet';
+  scene.add(group);
+
+  const shotGeo = new THREE.SphereGeometry(0.28, 8, 8);
+  const enemyShotMat = new THREE.MeshStandardNodeMaterial({
+    color: 0x3b1202,
+    emissive: new THREE.Color(4.5, 1.4, 0.32),
+    roughness: 0.25,
+  });
+
+  const enemies = [];
+  const enemyProjectiles = [];
+  const tmpPos = new THREE.Vector3();
+  const tmpProj = new THREE.Vector3();
+
+  // Build each warship using the shared shipEnhancer pedestal clipper + TSL storm shaders
+  for (let i = 0; i < SPAWN_MANIFEST.length; i++) {
+    const spec = SPAWN_MANIFEST[i];
+    const def = ENEMY_TIERS[spec.tierIdx];
+    const visual = await loadEnhancedShip(def, {
+      isPlayer: false,
+      sailTheme: def.sailTheme,
+      lanternColor: def.lanternColor,
+      lanternHDR: def.lanternHDR,
+    });
+
+    const pivot = new THREE.Group();
+    pivot.name = `Enemy_${def.id}_${i}`;
+    pivot.position.set(spec.x, 0, spec.z);
+    pivot.add(visual.hullGroup);
+
+    const wake = createWakeQuad(Math.max(7, visual.dimensions.beam * 0.95), Math.max(22, visual.dimensions.length * 0.95));
+    pivot.add(wake);
+
+    // Mount invisible muzzle anchors flush to enemy hull perimeter
+    const portAnchors = visual.muzzleData.portTips.map((tip) => {
+      const a = new THREE.Object3D();
+      a.position.copy(tip);
+      visual.hullGroup.add(a);
+      return a;
+    });
+    const starboardAnchors = visual.muzzleData.starboardTips.map((tip) => {
+      const a = new THREE.Object3D();
+      a.position.copy(tip);
+      visual.hullGroup.add(a);
+      return a;
+    });
+
+    // DOM world-space floating HP bar (zero extra WebGPU draw calls)
+    let hpEl = null;
+    let fillEl = null;
+    if (hpOverlay) {
+      hpEl = document.createElement('div');
+      hpEl.className = `enemy-hp-bar${def.isBoss ? ' is-boss' : ''}`;
+      hpEl.hidden = true;
+      hpEl.innerHTML = `<div class="enemy-hp-name">T${def.tier} ${def.name}</div><div class="enemy-hp-track"><div class="enemy-hp-fill"></div></div>`;
+      fillEl = hpEl.querySelector('.enemy-hp-fill');
+      hpOverlay.appendChild(hpEl);
+    }
+
+    group.add(pivot);
+
+    enemies.push({
+      id: i,
+      def,
+      spec,
+      pivot,
+      hullGroup: visual.hullGroup,
+      wake,
+      lanterns: visual.lanterns,
+      portAnchors,
+      starboardAnchors,
+      dimensions: visual.dimensions,
+      hitRadius: Math.max(8.5, visual.dimensions.length * 0.42),
+      collisionRadius: Math.max(6.8, visual.dimensions.beam * 0.65),
+      hp: def.maxHp,
+      maxHp: def.maxHp,
+      heading: Math.atan2(-spec.x, -spec.z),
+      speed: def.maxSpeed * 0.45,
+      patrolCenterX: spec.x,
+      patrolCenterZ: spec.z,
+      patrolAngle: spec.patrolAngle,
+      reloadTimer: 1.5 + Math.random() * 2.5,
+      state: 'alive', // 'alive' | 'sinking' | 'respawning'
+      sinkTimer: 0,
+      sinkSide: Math.random() > 0.5 ? 1 : -1,
+      respawnTimer: 0,
+      smokeTimer: 0,
+      hpEl,
+      fillEl,
+      barHeight: Math.max(15, visual.dimensions.height * 0.72),
+      forward: new THREE.Vector3(0, 0, 1),
+      port: new THREE.Vector3(1, 0, 0),
+    });
+  }
+
+  function damageEnemy(enemy, amount, hitPos, elapsedTime) {
+    if (enemy.state !== 'alive') return;
+    enemy.hp = Math.max(0, enemy.hp - amount);
+    gameState.markCombat(elapsedTime);
+    gameState.triggerHitMarker(enemy.hp <= 0);
+
+    if (hooks.onImpactBurst) {
+      hooks.onImpactBurst(hitPos || enemy.pivot.position, 0.72);
+    }
+
+    if (enemy.hp <= 0) {
+      enemy.state = 'sinking';
+      enemy.sinkTimer = 0;
+      enemy.wake.visible = false;
+      gameState.recordKill(enemy.def);
+      world.spawnSupplyCrateAt(enemy.pivot.position.x, enemy.pivot.position.z, true);
+      if (hooks.onExplosion) {
+        hooks.onExplosion(enemy.pivot.position.clone().add(new THREE.Vector3(0, 4.5, 0)), enemy.def.isBoss ? 2.4 : 1.5);
+      }
+      spawnOceanSplash(
+        scene,
+        new THREE.Vector3(enemy.pivot.position.x, getWaveHeightAt(enemy.pivot.position.x, enemy.pivot.position.z, elapsedTime), enemy.pivot.position.z),
+        enemy.def.isBoss ? 2.2 : 1.45,
+        enemy.def.lanternColor
+      );
+    }
+  }
+
+  function checkProjectileHit(projectile, elapsedTime, damage) {
+    for (const e of enemies) {
+      if (e.state !== 'alive') continue;
+      const dx = projectile.pos.x - e.pivot.position.x;
+      const dz = projectile.pos.z - e.pivot.position.z;
+      const dy = projectile.pos.y - (e.pivot.position.y + e.dimensions.height * 0.22);
+      if (dx * dx + dz * dz < e.hitRadius * e.hitRadius && Math.abs(dy) < e.dimensions.height * 0.65) {
+        damageEnemy(e, damage, projectile.pos.clone(), elapsedTime);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function applySplashDamage(centerPos, radius, maxDamage, elapsedTime) {
+    for (const e of enemies) {
+      if (e.state !== 'alive') continue;
+      const d = Math.hypot(e.pivot.position.x - centerPos.x, e.pivot.position.z - centerPos.z);
+      if (d <= radius) {
+        const falloff = 1.0 - (d / radius) * 0.55;
+        damageEnemy(e, Math.round(maxDamage * falloff), e.pivot.position.clone().add(new THREE.Vector3(0, 4, 0)), elapsedTime);
+      }
+    }
+  }
+
+  function fireEnemyVolley(enemy, anchors, isPort, playerPos) {
+    enemy.hullGroup.updateMatrixWorld(true);
+    const localDir = new THREE.Vector3(isPort ? 1 : -1, 0.16, 0).normalize();
+    const fireDir = localDir.clone().transformDirection(enemy.hullGroup.matrixWorld).normalize();
+    const perShotDmg = enemy.def.broadsideDamage / Math.max(1, anchors.length);
+
+    for (const a of anchors) {
+      a.getWorldPosition(tmpPos);
+      const ball = new THREE.Mesh(shotGeo, enemyShotMat);
+      ball.position.copy(tmpPos);
+      scene.add(ball);
+
+      // Slight lead variance toward player distance
+      const dPlayer = Math.hypot(playerPos.x - tmpPos.x, playerPos.z - tmpPos.z);
+      const speed = Math.min(46, Math.max(24, dPlayer * 0.72 + 12));
+      enemyProjectiles.push({
+        mesh: ball,
+        pos: tmpPos.clone(),
+        vel: new THREE.Vector3(
+          fireDir.x * speed + (Math.random() - 0.5) * 2.8,
+          fireDir.y * speed + 2.8 + (Math.random() - 0.5) * 1.4,
+          fireDir.z * speed + (Math.random() - 0.5) * 2.8
+        ),
+        damage: Math.max(10, Math.round(perShotDmg)),
+        age: 0,
+      });
+    }
+
+    if (hooks.onEnemyFire) {
+      hooks.onEnemyFire(tmpPos.clone(), isPort ? -0.6 : 0.6);
+    }
+  }
+
+  return {
+    enemies,
+    checkProjectileHit,
+    applySplashDamage,
+    getRadarBlips: () =>
+      enemies
+        .filter((e) => e.state === 'alive')
+        .map((e) => ({
+          x: e.pivot.position.x,
+          z: e.pivot.position.z,
+          isBoss: !!e.def.isBoss,
+        })),
+    update(dt, elapsedTime, camera, playerShip, onPlayerDefeated) {
+      const playerPos = playerShip.position;
+      const inMainMode = gameState.state.mode === 'main';
+
+      for (const e of enemies) {
+        if (e.state === 'respawning') {
+          if (e.hpEl) e.hpEl.hidden = true;
+          e.respawnTimer -= dt;
+          if (e.respawnTimer <= 0) {
+            e.state = 'alive';
+            e.hp = e.maxHp;
+            e.pivot.position.set(e.spec.x, 0, e.spec.z);
+            e.hullGroup.rotation.set(0, 0, 0);
+            e.pivot.visible = true;
+            e.wake.visible = true;
+          }
+          continue;
+        }
+
+        if (e.state === 'sinking') {
+          if (e.hpEl) e.hpEl.hidden = true;
+          e.sinkTimer += dt;
+          const t = Math.min(1, e.sinkTimer / 5.5);
+          const wy = getWaveHeightAt(e.pivot.position.x, e.pivot.position.z, elapsedTime);
+          e.pivot.position.y = wy - t * e.dimensions.height * 0.72;
+          e.hullGroup.rotation.z = e.sinkSide * t * 0.75;
+          e.hullGroup.rotation.x = -t * 0.25;
+          e.smokeTimer -= dt;
+          if (e.smokeTimer <= 0) {
+            e.smokeTimer = 0.55;
+            if (hooks.onImpactBurst) {
+              hooks.onImpactBurst(
+                new THREE.Vector3(
+                  e.pivot.position.x + (Math.random() - 0.5) * 6,
+                  Math.max(wy + 1.0, e.pivot.position.y + 4.5),
+                  e.pivot.position.z + (Math.random() - 0.5) * 8
+                ),
+                0.65
+              );
+            }
+          }
+          if (t >= 1) {
+            e.state = 'respawning';
+            e.respawnTimer = e.def.isBoss ? 55 : 32;
+            e.pivot.visible = false;
+          }
+          continue;
+        }
+
+        // ── Alive Naval AI Steering ──
+        const dxP = playerPos.x - e.pivot.position.x;
+        const dzP = playerPos.z - e.pivot.position.z;
+        const distP = Math.hypot(dxP, dzP);
+        const playerSafe = gameState.state.inSafeZone;
+
+        let targetX = e.patrolCenterX + Math.cos(e.patrolAngle) * e.spec.patrolRadius;
+        let targetZ = e.patrolCenterZ + Math.sin(e.patrolAngle) * e.spec.patrolRadius;
+        let desiredSpeed = e.def.maxSpeed * 0.55;
+
+        const shouldEngage = inMainMode && !playerSafe && distP < e.def.engageRange;
+        if (shouldEngage) {
+          // Orbit player cleanly at broadside preferred range
+          const angFromPlayer = Math.atan2(e.pivot.position.z - playerPos.z, e.pivot.position.x - playerPos.x);
+          const orbitAng = angFromPlayer + 0.55;
+          targetX = playerPos.x + Math.cos(orbitAng) * e.def.preferredDist;
+          targetZ = playerPos.z + Math.sin(orbitAng) * e.def.preferredDist;
+          desiredSpeed = e.def.maxSpeed * 0.92;
+        } else {
+          e.patrolAngle += dt * 0.14;
+        }
+
+        // Keep enemies completely outside Harbor Safe Zone (radius + 14 buffer)
+        const hx = e.pivot.position.x - HARBOR_DOCK_POS.x;
+        const hz = e.pivot.position.z - HARBOR_DOCK_POS.z;
+        const hDist = Math.hypot(hx, hz);
+        if (hDist < HARBOR_SAFE_RADIUS + 24 && hDist > 0.01) {
+          targetX = HARBOR_DOCK_POS.x + (hx / hDist) * (HARBOR_SAFE_RADIUS + 90);
+          targetZ = HARBOR_DOCK_POS.z + (hz / hDist) * (HARBOR_SAFE_RADIUS + 90);
+        }
+
+        const desiredHeading = Math.atan2(targetX - e.pivot.position.x, targetZ - e.pivot.position.z);
+        let diff = desiredHeading - e.heading;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const maxTurn = e.def.turnRate * dt;
+        e.heading += THREE.MathUtils.clamp(diff, -maxTurn, maxTurn);
+        e.speed += (desiredSpeed - e.speed) * (1 - Math.exp(-dt * 1.4));
+
+        e.forward.set(Math.sin(e.heading), 0, Math.cos(e.heading));
+        e.port.set(Math.cos(e.heading), 0, -Math.sin(e.heading));
+        e.pivot.position.x += e.forward.x * e.speed * dt;
+        e.pivot.position.z += e.forward.z * e.speed * dt;
+
+        world.resolveIslandCollision(e.pivot.position, e.collisionRadius, null);
+
+        // Live Gerstner wave pitch & roll
+        const px = e.pivot.position.x;
+        const pz = e.pivot.position.z;
+        const halfL = e.dimensions.length * 0.28;
+        const halfB = Math.max(3.5, e.dimensions.beam * 0.35);
+        const hBow = getWaveHeightAt(px + e.forward.x * halfL, pz + e.forward.z * halfL, elapsedTime);
+        const hStern = getWaveHeightAt(px - e.forward.x * halfL, pz - e.forward.z * halfL, elapsedTime);
+        const hPort = getWaveHeightAt(px + e.port.x * halfB, pz + e.port.z * halfB, elapsedTime);
+        const hStbd = getWaveHeightAt(px - e.port.x * halfB, pz - e.port.z * halfB, elapsedTime);
+
+        e.pivot.position.y = (hBow + hStern + hPort + hStbd) * 0.25 - 0.1;
+        e.pivot.rotation.y = e.heading;
+        e.hullGroup.rotation.x = -Math.atan2(hBow - hStern, halfL * 2) * 0.72;
+        e.hullGroup.rotation.z = Math.atan2(hPort - hStbd, halfB * 2) * 0.78;
+
+        // Flicker emissive enemy lanterns
+        const flick = 0.92 + Math.sin(elapsedTime * 7.5 + e.id * 1.9) * 0.12;
+        for (const l of e.lanterns) {
+          l.bulbMat.emissive.setRGB(l.hdrColor[0] * flick, l.hdrColor[1] * flick, l.hdrColor[2] * flick);
+        }
+
+        // Broadside firing when player is in range & roughly abeam
+        if (shouldEngage) {
+          e.reloadTimer -= dt;
+          if (e.reloadTimer <= 0 && distP < e.def.engageRange * 0.95) {
+            const toPX = dxP / Math.max(0.001, distP);
+            const toPZ = dzP / Math.max(0.001, distP);
+            const sideDot = toPX * e.port.x + toPZ * e.port.z;
+            if (Math.abs(sideDot) > 0.45) {
+              const firePort = sideDot > 0;
+              fireEnemyVolley(e, firePort ? e.portAnchors : e.starboardAnchors, firePort, playerPos);
+              e.reloadTimer = e.def.reloadTime * (0.85 + Math.random() * 0.3);
+            }
+          }
+        }
+
+        // Update floating world-space HTML HP bar
+        if (e.hpEl) {
+          const showBar = (e.hp < e.maxHp || distP < 185) && inMainMode;
+          if (!showBar) {
+            e.hpEl.hidden = true;
+          } else {
+            tmpProj.set(px, e.pivot.position.y + e.barHeight, pz);
+            tmpProj.project(camera);
+            if (tmpProj.z > 1 || tmpProj.z < -1) {
+              e.hpEl.hidden = true;
+            } else {
+              const sx = (tmpProj.x * 0.5 + 0.5) * window.innerWidth;
+              const sy = (-tmpProj.y * 0.5 + 0.5) * window.innerHeight;
+              e.hpEl.hidden = false;
+              e.hpEl.style.transform = `translate(-50%, -100%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+              e.fillEl.style.width = `${Math.max(0, (e.hp / e.maxHp) * 100).toFixed(1)}%`;
+            }
+          }
+        }
+      }
+
+      // Step enemy cannonballs & player hit detection
+      for (let i = enemyProjectiles.length - 1; i >= 0; i--) {
+        const p = enemyProjectiles[i];
+        p.age += dt;
+        p.vel.y -= GRAVITY * dt;
+        p.pos.addScaledVector(p.vel, dt);
+        p.mesh.position.copy(p.pos);
+
+        // Hit player hull?
+        const dx = p.pos.x - playerPos.x;
+        const dz = p.pos.z - playerPos.z;
+        const pRad = Math.max(7.2, playerShip.dimensions.length * 0.34);
+        if (inMainMode && !gameState.state.inSafeZone && dx * dx + dz * dz < pRad * pRad && Math.abs(p.pos.y - (playerPos.y + 4)) < 8.5) {
+          scene.remove(p.mesh);
+          enemyProjectiles.splice(i, 1);
+          const dead = gameState.damagePlayer(p.damage, elapsedTime);
+          playerShip.applyRecoilImpulse((Math.random() > 0.5 ? 1 : -1) * 0.14, -0.06);
+          if (hooks.onImpactBurst) hooks.onImpactBurst(p.pos.clone(), 0.55);
+          if (dead && onPlayerDefeated) onPlayerDefeated();
+          continue;
+        }
+
+        const waveY = getWaveHeightAt(p.pos.x, p.pos.z, elapsedTime);
+        if (p.pos.y <= waveY || p.age > 5.0) {
+          if (p.pos.y <= waveY) {
+            p.pos.y = waveY;
+            spawnOceanSplash(scene, p.pos, 0.65, 0xffaa66);
+          }
+          scene.remove(p.mesh);
+          enemyProjectiles.splice(i, 1);
+        }
+      }
+    },
+  };
+}

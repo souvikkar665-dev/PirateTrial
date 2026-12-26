@@ -632,17 +632,20 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     ball.scale.setScalar(ammo === 'heated' ? 1.15 : 1.0);
     s.scene.add(ball);
 
+    const def = s.ship.shipDef;
+    const damage = ammo === 'heated' ? (def?.damageHeated ?? 95) : (def?.damageIron ?? 60);
     const shipVel = s.ship.getVelocity();
-    const muzzleSpeed = ammo === 'heated' ? 37.5 : 34.0;
+    const muzzleSpeed = ammo === 'heated' ? 42.0 : 38.0;
     s.projectiles.push({
       mesh: ball,
       pos: muzzlePos.clone(),
       vel: new THREE.Vector3(
         fireDir.x * muzzleSpeed + shipVel.x * 0.45,
-        fireDir.y * muzzleSpeed + (Math.random() - 0.5) * 1.2,
+        fireDir.y * muzzleSpeed + (Math.random() - 0.5) * 1.1,
         fireDir.z * muzzleSpeed + shipVel.z * 0.45
       ),
       ammo,
+      damage,
       age: 0,
       trailTimer: 0,
     });
@@ -654,8 +657,11 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
 
   function queueVolley(batteryName, cannons, staggerMin = 0.055, staggerMax = 0.095) {
     const s = _state;
+    if (s.locked) return false;
     if (s.cooldowns[batteryName] > 0) return false;
-    s.cooldowns[batteryName] = RELOAD_TIME;
+    const reload = s.ship.shipDef?.reloadTime ?? RELOAD_TIME;
+    s.currentReloadTime = reload;
+    s.cooldowns[batteryName] = reload;
 
     // Slight randomization down the deck feels unmistakably authentic
     let accDelay = 0;
@@ -663,6 +669,8 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
       s.pendingShots.push({ cannon: cannons[i], delay: accDelay });
       accDelay += staggerMin + Math.random() * (staggerMax - staggerMin);
     }
+
+    if (s.onVolleyFired) s.onVolleyFired(batteryName);
 
     if (s.actionCamEnabled && (batteryName === 'port' || batteryName === 'starboard')) {
       s.camOverride.active = true;
@@ -701,7 +709,7 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
 
   // Bind naval artillery keyboard controls
   const onKeyDown = (e) => {
-    if (e.repeat) return;
+    if (e.repeat || _state?.locked) return;
     const key = e.key.toLowerCase();
     if (key === 'k' || key === 'q') {
       firePort();
@@ -721,6 +729,98 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
   };
   window.addEventListener('keydown', onKeyDown);
 
+  function rebindShipCannons(nextShip, muzzleData = null) {
+    const s = _state;
+    s.pendingShots.length = 0;
+    s.cooldowns.port = 0;
+    s.cooldowns.starboard = 0;
+    s.cooldowns.bow = 0;
+    s.currentReloadTime = nextShip.shipDef?.reloadTime ?? RELOAD_TIME;
+
+    const pArr = [];
+    const sArr = [];
+    const bArr = [];
+
+    if (muzzleData) {
+      for (const tip of muzzleData.portTips) {
+        const a = new THREE.Object3D();
+        a.name = 'ShipPortMuzzle';
+        a.position.copy(tip);
+        nextShip.hullGroup.add(a);
+        pArr.push({ muzzleAnchor: a, barrelGroup: null, side: 'port', localDir: new THREE.Vector3(1, 0.17, 0).normalize(), recoil: 0 });
+      }
+      for (const tip of muzzleData.starboardTips) {
+        const a = new THREE.Object3D();
+        a.name = 'ShipStarboardMuzzle';
+        a.position.copy(tip);
+        nextShip.hullGroup.add(a);
+        sArr.push({ muzzleAnchor: a, barrelGroup: null, side: 'starboard', localDir: new THREE.Vector3(-1, 0.17, 0).normalize(), recoil: 0 });
+      }
+      for (const tip of muzzleData.bowTips) {
+        const a = new THREE.Object3D();
+        a.name = 'ShipBowMuzzle';
+        a.position.copy(tip);
+        nextShip.hullGroup.add(a);
+        bArr.push({ muzzleAnchor: a, barrelGroup: null, side: 'bow', localDir: new THREE.Vector3(0, 0.19, 1).normalize(), recoil: 0 });
+      }
+    }
+
+    s.portCannons = pArr;
+    s.starboardCannons = sArr;
+    s.bowCannons = bArr;
+  }
+
+  function spawnExternalBurst(worldPos, scale = 1.0, pan = 0, withBoom = true) {
+    const s = _state;
+    const fMat = new THREE.SpriteMaterial({
+      map: s.flashTex,
+      color: new THREE.Color(4.2, 2.2, 0.65),
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const fb = new THREE.Sprite(fMat);
+    fb.position.copy(worldPos);
+    fb.scale.set(2.8 * scale, 2.8 * scale, 1);
+    fb.renderOrder = 6;
+    s.scene.add(fb);
+    s.muzzleFlashes.push({ sprite: fb, mat: fMat, age: 0, maxAge: 0.24 * Math.min(1.8, scale) });
+
+    const smokeCount = Math.min(7, Math.max(3, Math.round(4 * scale)));
+    for (let i = 0; i < smokeCount; i++) {
+      const smMat = new THREE.SpriteMaterial({
+        map: s.smokeTex,
+        color: i < 2 ? 0x554942 : 0x3b4046,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+      });
+      const sm = new THREE.Sprite(smMat);
+      sm.position.copy(worldPos).add(new THREE.Vector3((Math.random() - 0.5) * 3 * scale, Math.random() * 1.5, (Math.random() - 0.5) * 3 * scale));
+      const startSize = (1.6 + Math.random() * 1.2) * scale;
+      sm.scale.set(startSize, startSize, 1);
+      sm.renderOrder = 4;
+      s.scene.add(sm);
+      s.smokePuffs.push({
+        sprite: sm,
+        mat: smMat,
+        vx: (Math.random() - 0.5) * 4.5,
+        vy: 2.2 + Math.random() * 3.0,
+        vz: (Math.random() - 0.5) * 4.5,
+        age: 0,
+        maxAge: 2.4 + Math.random() * 0.7,
+        startSize,
+        endSize: startSize * 3.0,
+        baseOpacity: 0.45,
+      });
+    }
+
+    if (withBoom) {
+      playCannonBoom(s.audioCtx, s.masterCompressor, pan, Math.min(1.35, 0.85 * scale));
+    }
+  }
+
   return {
     portCannons,
     starboardCannons,
@@ -730,11 +830,20 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     fireDoubleBroadside,
     fireBow,
     fireSingleCannon,
+    rebindShipCannons,
+    spawnExternalBurst,
+    setLocked: (locked) => {
+      _state.locked = locked;
+    },
+    setCombatHooks: ({ onProjectileHitCheck, onVolleyFired } = {}) => {
+      _state.onProjectileHitCheck = onProjectileHitCheck || null;
+      _state.onVolleyFired = onVolleyFired || null;
+    },
     getState: () => ({
       ammo: _state.ammo,
       actionCamEnabled: _state.actionCamEnabled,
       cooldowns: { ..._state.cooldowns },
-      reloadTime: RELOAD_TIME,
+      reloadTime: _state.currentReloadTime || RELOAD_TIME,
     }),
   };
 }
@@ -898,6 +1007,12 @@ export function updateCannons(dt, elapsedTime) {
       });
     }
 
+    if (s.onProjectileHitCheck && s.onProjectileHitCheck(p, elapsedTime)) {
+      s.scene.remove(p.mesh);
+      s.projectiles.splice(i, 1);
+      continue;
+    }
+
     const waveY = getWaveHeightAt(p.pos.x, p.pos.z, elapsedTime);
     if (p.pos.y <= waveY || p.age > 5.0) {
       if (p.pos.y <= waveY) {
@@ -945,10 +1060,11 @@ export function getCannonHUDState() {
   if (!_state) {
     return { ammo: 'iron', reloadFraction: 1, maxCooldown: 0, actionCamEnabled: false };
   }
+  const rt = _state.currentReloadTime || RELOAD_TIME;
   const maxCd = Math.max(_state.cooldowns.port, _state.cooldowns.starboard, _state.cooldowns.bow);
   return {
     ammo: _state.ammo,
-    reloadFraction: 1 - maxCd / RELOAD_TIME,
+    reloadFraction: 1 - maxCd / rt,
     maxCooldown: maxCd,
     actionCamEnabled: _state.actionCamEnabled,
   };

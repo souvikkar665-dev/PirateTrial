@@ -3,12 +3,62 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Stormy Pirate Ship — Three.js WebGPU</title>
+    <title>Stormy Voyage — Pirate Naval Adventure</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <canvas id="scene-canvas"></canvas>
 
+    <!-- Projected world-space enemy HP bars -->
+    <div id="enemy-hp-overlay" aria-hidden="true"></div>
+
+    <!-- Hit marker pulse -->
+    <div id="hit-marker" hidden aria-hidden="true"></div>
+
+    <!-- Top-Left: Ship Status, Hull HP, Gold/Kills & Circular Storm Compass -->
+    <div id="status-panel" aria-label="Ship Status">
+      <div class="status-compass-wrap">
+        <canvas id="storm-compass" width="84" height="84" aria-label="Storm Compass"></canvas>
+      </div>
+      <div class="status-info">
+        <div class="status-header">
+          <span class="hud-dot" aria-hidden="true"></span>
+          <span id="ship-name-label">Cursed Starter Wreck</span>
+        </div>
+        <div class="hp-row">
+          <div class="hp-track">
+            <div id="hp-fill" class="hp-fill"></div>
+          </div>
+          <span id="hp-text">650/650</span>
+        </div>
+        <div class="stats-line">
+          <span>Gold <strong id="gold-count">0</strong></span>
+          <span class="hud-sep">|</span>
+          <span>Sunk <strong id="kills-count">0</strong></span>
+          <span class="hud-sep">|</span>
+          <span id="zone-badge" class="zone-badge">OPEN SEA</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top-Center: Opening Tutorial Objective Card (hidden in Main Open World) -->
+    <div id="tutorial-card" aria-label="Tutorial Objectives">
+      <div class="tut-head">
+        <span class="tut-tag">TUTORIAL</span>
+        <button id="skip-tutorial-btn" type="button">Skip Tutorial &rarr; Enter Open World <kbd>Tab</kbd></button>
+      </div>
+      <ul class="tut-steps">
+        <li id="tut-step-sail"><span class="tut-check"></span> Sail &amp; steer with <kbd>WASD</kbd> + Mouse 360&deg; orbit</li>
+        <li id="tut-step-fire"><span class="tut-check"></span> Fire <kbd>K</kbd>/<kbd>L</kbd>/<kbd>Space</kbd> at red powder barrels ahead</li>
+        <li id="tut-step-dock"><span class="tut-check"></span> Moor inside the golden Harbor Dock beacon ring</li>
+      </ul>
+    </div>
+
+    <!-- Center-Bottom Dock Prompt & Toasts -->
+    <div id="dock-prompt" hidden></div>
+    <div id="toast-banner" hidden></div>
+
+    <!-- Bottom-Left Minimal Control Bar + Reload Progress -->
     <div id="hud" aria-label="Scene Controls">
       <div class="hud-top">
         <div class="hud-title">
@@ -29,27 +79,37 @@
       <div class="hud-controls">
         <span><kbd>WASD</kbd> Sail</span>
         <span class="hud-sep">|</span>
-        <span>Mouse Drag 360&deg;</span>
+        <span>Mouse 360&deg;</span>
         <span class="hud-sep">|</span>
-        <span>Scroll / <kbd>+</kbd><kbd>-</kbd> Zoom</span>
+        <span>Scroll/<kbd>+</kbd><kbd>-</kbd> Zoom</span>
         <span class="hud-sep">|</span>
-        <span><kbd>K/Q</kbd> Port</span>
-        <span class="hud-sep">|</span>
-        <span><kbd>L/E</kbd> Starboard</span>
-        <span class="hud-sep">|</span>
-        <span><kbd>Space</kbd> Volley</span>
-        <span class="hud-sep">|</span>
-        <span><kbd>J/F</kbd> Bow</span>
+        <span><kbd>K/L/Space/J</kbd> Cannons</span>
         <span class="hud-sep">|</span>
         <span><kbd>H</kbd> Ammo</span>
+        <span class="hud-sep">|</span>
+        <span><kbd>B</kbd> Dock Shipyard</span>
         <span class="hud-sep">|</span>
         <span><kbd>C</kbd> Action Cam</span>
       </div>
     </div>
 
+    <!-- Harbor Dock 6-Ship Shipyard Switcher Modal ([B]) -->
+    <div id="shipyard-modal" hidden role="dialog" aria-modal="true" aria-label="Harbor Shipyard">
+      <div class="shipyard-panel">
+        <div class="shipyard-header">
+          <div>
+            <div class="shipyard-kicker">HARBOR SAFE-ZONE SHIPYARD</div>
+            <h2>Select Your Warship</h2>
+          </div>
+          <button id="shipyard-close" type="button" aria-label="Close Shipyard">Close <kbd>Esc</kbd></button>
+        </div>
+        <div id="shipyard-grid" class="shipyard-grid"></div>
+      </div>
+    </div>
+
     <div id="loading-overlay">
       <div class="loading-spinner"></div>
-      <div class="loading-label">Charting the storm&hellip;</div>
+      <div id="loading-label" class="loading-label">Charting the storm&hellip;</div>
     </div>
 
     <div id="error-banner" hidden></div>

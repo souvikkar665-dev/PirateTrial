@@ -102,6 +102,8 @@ export function createOcean(sunDirection) {
   const uShipForwardXZ = uniform(new THREE.Vector2(0, 1));
   const uShipRightXZ = uniform(new THREE.Vector2(1, 0));
   const uShipSpeed = uniform(0);
+  const uHullHalfBeam = uniform(4.1);
+  const uHullHalfLen = uniform(9.2);
 
   // Live swinging ship lantern positions for crisp water reflections
   const uLantern0 = uniform(new THREE.Vector3(0, 6, 12));
@@ -230,19 +232,19 @@ export function createOcean(sunDirection) {
     const lx = dot(relXZ, uShipRightXZ);
     const lz = dot(relXZ, uShipForwardXZ);
 
-    const zMid = lz.add(float(2.3));
-    const taper = float(1.0).sub(smoothstep(float(2.5), float(8.8), lz).mul(0.62));
-    const hullEllip = length(vec2(lx.div(max(float(4.1).mul(taper), float(1.1))), zMid.div(float(9.2))));
+    const zMid = lz.add(uHullHalfLen.mul(float(0.24)));
+    const taper = float(1.0).sub(smoothstep(uHullHalfLen.mul(0.27), uHullHalfLen.mul(0.96), lz).mul(0.62));
+    const hullEllip = length(vec2(lx.div(max(uHullHalfBeam.mul(taper), float(1.1))), zMid.div(uHullHalfLen)));
     const contactBand = invSmoothstep(float(0.95), float(1.48), hullEllip)
       .mul(smoothstep(float(0.45), float(0.84), hullEllip));
     const contactFoam = contactBand.mul(float(0.55).add(bubbles.mul(0.65))).mul(1.05);
 
     const absSpeed = abs(uShipSpeed);
     const wakeGain = clamp(absSpeed.div(float(6.5)), float(0.18), float(1.0));
-    const distBehindBow = float(7.2).sub(lz);
+    const distBehindBow = uHullHalfLen.mul(0.78).sub(lz);
     const bowActive = smoothstep(float(-0.4), float(1.5), distBehindBow)
-      .mul(invSmoothstep(float(14.0), float(46.0), distBehindBow));
-    const vSpread = float(2.0).add(max(distBehindBow, float(0.0)).mul(0.36));
+      .mul(invSmoothstep(float(14.0), float(52.0), distBehindBow));
+    const vSpread = uHullHalfBeam.mul(0.48).add(max(distBehindBow, float(0.0)).mul(0.36));
     const armDist = abs(abs(lx).sub(vSpread));
     const bowArms = invSmoothstep(float(0.7), float(2.6), armDist)
       .mul(bowActive)
@@ -250,10 +252,10 @@ export function createOcean(sunDirection) {
       .mul(wakeGain)
       .mul(0.95);
 
-    const aftDist = float(-9.2).sub(lz);
+    const aftDist = uHullHalfLen.negate().sub(lz);
     const aftActive = smoothstep(float(-1.5), float(1.5), aftDist)
-      .mul(invSmoothstep(float(10.0), float(44.0), aftDist));
-    const aftWidth = float(3.4).add(max(aftDist, float(0.0)).mul(0.16));
+      .mul(invSmoothstep(float(10.0), float(48.0), aftDist));
+    const aftWidth = uHullHalfBeam.mul(0.83).add(max(aftDist, float(0.0)).mul(0.16));
     const sternCore = invSmoothstep(float(0.3), aftWidth, abs(lx))
       .mul(aftActive)
       .mul(float(0.45).add(bubbles.mul(0.65)))
@@ -371,6 +373,8 @@ export function createOcean(sunDirection) {
         uShipForwardXZ.value.set(shipMotion.forward.x, shipMotion.forward.z);
         uShipRightXZ.value.set(shipMotion.right.x, shipMotion.right.z);
         uShipSpeed.value = shipMotion.speed;
+        if (shipMotion.wakeHalfBeam !== undefined) uHullHalfBeam.value = shipMotion.wakeHalfBeam;
+        if (shipMotion.wakeHalfLen !== undefined) uHullHalfLen.value = shipMotion.wakeHalfLen;
       }
       if (lanternPositions && lanternPositions.length >= 3) {
         uLantern0.value.copy(lanternPositions[0]);

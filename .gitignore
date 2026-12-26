@@ -9,6 +9,24 @@ dist/
 .env.*
 !.env.example
 
+# Archives (extracted into public/models/)
+*.zip
+
+# Unused high-poly tree source assets (exceeds GitHub 100 MB / 408 timeout; used 2K textures stay tracked)
+public/models/fir_sapling/
+public/models/island_tree/island_tree_01.bin
+public/models/island_tree/island_tree_01_2k.gltf
+public/models/island_tree/textures/island_tree_01_arm_2k.jpg
+public/models/island_tree/textures/island_tree_01_branches_*.jpg
+public/models/island_tree/textures/island_tree_01_leaves_arm_2k.jpg
+public/models/island_tree/textures/island_tree_01_leaves_nor_gl_2k.jpg
+public/models/jacaranda/jacaranda_tree.bin
+public/models/jacaranda/jacaranda_tree_2k.gltf
+public/models/jacaranda/textures/jacaranda_tree_branches_*.jpg
+public/models/jacaranda/textures/jacaranda_tree_leaves_arm_2k.jpg
+public/models/jacaranda/textures/jacaranda_tree_leaves_nor_gl_2k.jpg
+public/models/jacaranda/textures/jacaranda_tree_trunk_arm_2k.jpg
+
 # Logs and OS files
 *.log
 .DS_Store

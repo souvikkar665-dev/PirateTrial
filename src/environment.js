@@ -28,10 +28,10 @@ import {
   vec4,
 } from 'three/tsl';
 
-export const BASE_ENV_INTENSITY = 0.18;
-export const BASE_BG_EXPOSURE = 0.055;
+export const BASE_ENV_INTENSITY = 0.20;
+export const BASE_BG_EXPOSURE = 0.065;
 export const BASE_FOG_COLOR = 0x080d14;
-export const BASE_FOG_DENSITY = 0.0046;
+export const BASE_FOG_DENSITY = 0.0044;
 
 // Angled behind/side of the ship to carve a crisp rim highlight on dark sails, masts & wet hull
 export const SUN_DIRECTION = new THREE.Vector3(-0.48, 0.62, -0.62).normalize();
@@ -183,16 +183,14 @@ function createSeaStacks(scene) {
   };
 
   const placements = [
-    { angle: -2.25, dist: 270, h: 68, r: 22 },
-    { angle: -2.14, dist: 292, h: 46, r: 16 },
-    { angle: -1.62, dist: 340, h: 82, r: 27 },
-    { angle: -0.92, dist: 320, h: 60, r: 20 },
-    { angle: -0.35, dist: 365, h: 74, r: 24 },
-    { angle: 0.65, dist: 345, h: 64, r: 21 },
-    { angle: 1.48, dist: 325, h: 78, r: 25 },
-    { angle: 2.38, dist: 295, h: 58, r: 19 },
-    { angle: 2.86, dist: 355, h: 86, r: 28 },
-    { angle: -2.92, dist: 375, h: 70, r: 23 },
+    { angle: -2.25, dist: 720, h: 98, r: 34 },
+    { angle: -1.62, dist: 860, h: 118, r: 40 },
+    { angle: -0.92, dist: 780, h: 90, r: 30 },
+    { angle: -0.35, dist: 890, h: 108, r: 36 },
+    { angle: 0.65, dist: 840, h: 96, r: 32 },
+    { angle: 1.48, dist: 810, h: 112, r: 38 },
+    { angle: 2.38, dist: 760, h: 88, r: 29 },
+    { angle: 2.86, dist: 910, h: 122, r: 42 },
   ];
 
   placements.forEach((p, idx) => {
@@ -311,7 +309,7 @@ export async function setupEnvironment(scene) {
     const dir = normalize(positionWorldDirection);
     const rawHDR = texture(envTexture, equirectUV(dir)).rgb;
 
-    // 1. Dark storm exposure compression (0.055 base, spiked during lightning strikes)
+    // 1. Dark storm exposure compression (0.065 base, spiked during lightning strikes)
     const exposed = rawHDR.mul(uBgExposure);
 
     // 2. Heavy desaturation (mix luminance -> color at 0.18) eliminating any morning blue look
@@ -352,13 +350,13 @@ export async function setupEnvironment(scene) {
 
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(1024, 1024);
-  const halfW = 28;
+  const halfW = 38;
   sunLight.shadow.camera.left = -halfW;
   sunLight.shadow.camera.right = halfW;
-  sunLight.shadow.camera.top = 30;
-  sunLight.shadow.camera.bottom = -26;
-  sunLight.shadow.camera.near = 46;
-  sunLight.shadow.camera.far = 178;
+  sunLight.shadow.camera.top = 40;
+  sunLight.shadow.camera.bottom = -34;
+  sunLight.shadow.camera.near = 40;
+  sunLight.shadow.camera.far = 190;
   sunLight.shadow.bias = -0.0005;
   sunLight.shadow.normalBias = 0.04;
   sunLight.shadow.radius = 2.5;
@@ -419,7 +417,7 @@ export async function setupEnvironment(scene) {
           rimOffset.y,
           shipPos.z + rimOffset.z
         );
-        seaStacks.position.set(shipPos.x * 0.85, 0, shipPos.z * 0.85);
+        seaStacks.position.set(shipPos.x * 0.65, 0, shipPos.z * 0.65);
       }
 
       sunbeams.update(elapsedTime, lightningStrength, shipPos);

@@ -12,7 +12,7 @@ export function createPostProcessing(renderer, scene, camera) {
   const scenePass = pass(scene, camera);
   const scenePassColor = scenePass.getTextureNode('output');
 
-  const bloomPass = bloom(scenePassColor, 0.45, 0.5, 0.90);
+  const bloomPass = bloom(scenePassColor, 0.36, 0.45, 0.96);
   renderPipeline.outputNode = scenePassColor.add(bloomPass);
 
   return {
