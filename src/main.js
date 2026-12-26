@@ -128,11 +128,11 @@ async function init() {
     loadingOverlay.classList.add('is-hidden');
   };
 
-  // Hard 15-second startup failsafe — never trap the player on the loading overlay
+  // Hard 12-second startup failsafe — never trap the player on the loading overlay
   const startupFailsafeTimer = setTimeout(() => {
-    console.warn('[startup] 15s failsafe triggered — revealing scene while background assets finish.');
+    console.warn('[startup] 12s failsafe triggered — revealing scene while background assets finish.');
     dismissLoading();
-  }, 15000);
+  }, 12000);
 
   // 1. Storm Sky, Ocean, Starter Ship (/ship.glb), Storm Audio & Cannons
   setLoadingLabel('LOADING STORM SKY...');

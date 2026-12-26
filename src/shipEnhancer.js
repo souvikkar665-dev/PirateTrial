@@ -47,15 +47,15 @@ async function loadRawGltf(url) {
   }
 
   const p = safeLoadAsset(getLoader().loadAsync(encodedUrl), null, 12000, url).then(async (gltf) => {
-    if (gltf?.scene) return gltf;
+    if (gltf?.scene) return { gltf, usedFallback: false };
     // Never cache failures — fall back gracefully to ./ship.glb, then procedural hull
     _gltfCache.delete(encodedUrl);
     if (url !== './ship.glb') {
       console.warn(`[shipEnhancer] Falling back to ./ship.glb for ${url}`);
       const fb = await safeLoadAsset(getLoader().loadAsync('./ship.glb'), null, 12000, './ship.glb');
-      if (fb?.scene) return fb;
+      if (fb?.scene) return { gltf: fb, usedFallback: true };
     }
-    return createFallbackShipGltf();
+    return { gltf: createFallbackShipGltf(), usedFallback: true };
   });
 
   _gltfCache.set(encodedUrl, p);
@@ -63,96 +63,157 @@ async function loadRawGltf(url) {
 }
 
 /**
- * Detects flat rectangular water-display pedestals fused onto the bottom of
- * Image-to-3D AI warship GLBs by scanning lower 16% height in 2% bands.
+ * Mesh-level flat display-slab / water-pedestal removal pass executed BEFORE
+ * bounding-box calculation. Hides/removes any child mesh whose horizontal
+ * footprint is much wider than the hull (width > hullW*1.35 || depth > hullD*1.35)
+ * and whose thickness is flat (height < totalHeight*0.22).
  */
-function detectPedestalCutoffY(geometry, minClipRatio = 0) {
-  const pos = geometry.attributes.position;
-  if (!pos || pos.count < 60) return null;
+function removeFlatSlabChildMeshes(modelRoot) {
+  modelRoot.updateMatrixWorld(true);
+  const fullBox = new THREE.Box3().setFromObject(modelRoot);
+  const fullSize = fullBox.getSize(new THREE.Vector3());
+  const totalHeight = Math.max(fullSize.y, 0.001);
 
-  let minX = Infinity, maxX = -Infinity;
-  let minY = Infinity, maxY = -Infinity;
-  let minZ = Infinity, maxZ = -Infinity;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    if (x < minX) minX = x; if (x > maxX) maxX = x;
-    if (y < minY) minY = y; if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-  }
+  const meshInfos = [];
+  modelRoot.traverse((obj) => {
+    if (!obj.isMesh || !obj.visible || !obj.geometry) return;
+    const b = new THREE.Box3().setFromObject(obj);
+    const s = b.getSize(new THREE.Vector3());
+    meshInfos.push({ obj, box: b, size: s, maxY: b.max.y });
+  });
 
-  const dy = maxY - minY;
-  if (dy < 0.001) return null;
-  const alongX = maxX - minX > maxZ - minZ;
+  if (meshInfos.length <= 1) return false;
 
-  const bands = 8;
-  const maxW = new Float32Array(bands);
-  const maxL = new Float32Array(bands);
-  const cnt = new Int32Array(bands);
+  // Estimate real hull footprint from the tallest ship mesh(es)
+  const sortedByH = [...meshInfos].sort((a, b) => b.size.y - a.size.y);
+  const hullRef = sortedByH[0].size;
+  const hullWidth = Math.min(hullRef.x, hullRef.z);
+  const hullDepth = Math.max(hullRef.x, hullRef.z);
 
-  for (let i = 0; i < pos.count; i++) {
-    const rel = (pos.getY(i) - minY) / dy;
-    if (rel >= 0.16) continue;
-    const b = Math.min(bands - 1, Math.max(0, Math.floor(rel / 0.02)));
-    const w = Math.abs(alongX ? pos.getZ(i) : pos.getX(i));
-    const l = Math.abs(alongX ? pos.getX(i) : pos.getZ(i));
-    if (w > maxW[b]) maxW[b] = w;
-    if (l > maxL[b]) maxL[b] = l;
-    cnt[b]++;
-  }
+  let removedAny = false;
+  for (const info of meshInfos) {
+    if (info.obj === sortedByH[0].obj) continue;
+    const mW = Math.min(info.size.x, info.size.z);
+    const mD = Math.max(info.size.x, info.size.z);
+    const isMuchWider = mW > hullWidth * 1.35 || mD > hullDepth * 1.35;
+    const isFlat = info.size.y < totalHeight * 0.22;
+    const nameMatch = /base|plinth|pedestal|slab|water|stand|display/i.test(info.obj.name || '');
 
-  let detectedRatio = 0;
-  for (let b = 1; b < bands; b++) {
-    const prevW = maxW[b - 1], prevL = maxL[b - 1];
-    if (prevW < 0.01 || prevL < 0.01) continue;
-    const dropW = (prevW - maxW[b]) / prevW;
-    const dropL = (prevL - maxL[b]) / prevL;
-    if (cnt[b - 1] > 180 && (dropL > 0.095 || dropW > 0.22)) {
-      detectedRatio = Math.max(detectedRatio, (b + 0.55) * 0.02);
+    if ((isMuchWider && isFlat) || (nameMatch && isFlat)) {
+      info.obj.visible = false;
+      info.obj.castShadow = false;
+      info.obj.receiveShadow = false;
+      if (info.obj.parent) info.obj.parent.remove(info.obj);
+      removedAny = true;
     }
   }
-
-  const fullL = alongX ? (maxX - minX) * 0.5 : (maxZ - minZ) * 0.5;
-  const hasWideBase =
-    (maxL[0] > fullL * 0.90 || maxL[1] > fullL * 0.90) &&
-    cnt[0] + cnt[1] > pos.count * 0.10;
-
-  if (hasWideBase) detectedRatio = Math.max(detectedRatio, minClipRatio || 0.085);
-  else if (minClipRatio > 0 && maxL[0] > fullL * 0.85) detectedRatio = Math.max(detectedRatio, minClipRatio);
-
-  if (detectedRatio <= 0) return null;
-  return minY + dy * Math.min(detectedRatio, 0.14);
+  return removedAny;
 }
 
-function clipGeometryBelowY(srcGeo, cutoffY) {
+/**
+ * Strict bottom-16% triangle stripper WITH FULL VERTEX COMPACTION for merged
+ * AI warship BufferGeometries.
+ *
+ * CRITICAL: Three.js BufferGeometry.computeBoundingBox() scans EVERY vertex in
+ * attributes.position (ignoring index!). Previously keeping unreferenced slab
+ * vertices caused rawBox.min.y and width/length to stay pinned to the deleted
+ * grey rectangular slab. This rebuilds compact position/normal/uv/color buffers
+ * containing ONLY kept vertices so bounding boxes measure ONLY the real ship!
+ */
+function stripBottomSlabAndCompact(srcGeo, stripRatio = 0.16) {
   const pos = srcGeo.attributes.position;
+  if (!pos || pos.count < 90) return { geometry: srcGeo.clone(), stripped: false };
+
+  let rawMinY = Infinity;
+  let rawMaxY = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y < rawMinY) rawMinY = y;
+    if (y > rawMaxY) rawMaxY = y;
+  }
+
+  const dy = rawMaxY - rawMinY;
+  if (dy < 0.001) return { geometry: srcGeo.clone(), stripped: false };
+
+  const cutoffY = rawMinY + dy * stripRatio;
   const nrm = srcGeo.attributes.normal;
   const uv = srcGeo.attributes.uv;
   const col = srcGeo.attributes.color;
   const idx = srcGeo.index;
 
   const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
-  const keepIndices = [];
   const getIdx = (k) => (idx ? idx.getX(k) : k);
 
+  // Remap kept vertices into brand-new compact typed arrays
+  const remap = new Int32Array(pos.count);
+  remap.fill(-1);
+  const keptOldVerts = [];
+  const newIndices = [];
+
   for (let t = 0; t < triCount; t++) {
-    const i0 = getIdx(t * 3), i1 = getIdx(t * 3 + 1), i2 = getIdx(t * 3 + 2);
-    const y0 = pos.getY(i0), y1 = pos.getY(i1), y2 = pos.getY(i2);
-    if ((y0 + y1 + y2) / 3 < cutoffY || Math.min(y0, y1, y2) < cutoffY - 0.015) continue;
-    keepIndices.push(i0, i1, i2);
+    const i0 = getIdx(t * 3);
+    const i1 = getIdx(t * 3 + 1);
+    const i2 = getIdx(t * 3 + 2);
+    const y0 = pos.getY(i0);
+    const y1 = pos.getY(i1);
+    const y2 = pos.getY(i2);
+    const avgY = (y0 + y1 + y2) / 3;
+    // Remove all triangles in bottom 16% of model height (no hanging slab skirts!)
+    if (avgY < cutoffY || Math.min(y0, y1, y2) < cutoffY - dy * 0.01) continue;
+
+    for (const oldI of [i0, i1, i2]) {
+      let ni = remap[oldI];
+      if (ni === -1) {
+        ni = keptOldVerts.length;
+        remap[oldI] = ni;
+        keptOldVerts.push(oldI);
+      }
+      newIndices.push(ni);
+    }
   }
 
-  if (keepIndices.length < 90) return srcGeo;
+  if (newIndices.length < 90 || keptOldVerts.length < 30) {
+    return { geometry: srcGeo.clone(), stripped: false };
+  }
+
+  const vCount = keptOldVerts.length;
+  const newPos = new Float32Array(vCount * 3);
+  const newNrm = nrm ? new Float32Array(vCount * 3) : null;
+  const newUV = uv ? new Float32Array(vCount * 2) : null;
+  const newCol = col ? new Float32Array(vCount * col.itemSize) : null;
+
+  for (let ni = 0; ni < vCount; ni++) {
+    const oi = keptOldVerts[ni];
+    newPos[ni * 3] = pos.getX(oi);
+    newPos[ni * 3 + 1] = pos.getY(oi);
+    newPos[ni * 3 + 2] = pos.getZ(oi);
+    if (newNrm) {
+      newNrm[ni * 3] = nrm.getX(oi);
+      newNrm[ni * 3 + 1] = nrm.getY(oi);
+      newNrm[ni * 3 + 2] = nrm.getZ(oi);
+    }
+    if (newUV) {
+      newUV[ni * 2] = uv.getX(oi);
+      newUV[ni * 2 + 1] = uv.getY(oi);
+    }
+    if (newCol) {
+      for (let c = 0; c < col.itemSize; c++) {
+        newCol[ni * col.itemSize + c] = col.array[oi * col.itemSize + c];
+      }
+    }
+  }
 
   const out = new THREE.BufferGeometry();
-  out.setAttribute('position', pos.clone());
-  if (nrm) out.setAttribute('normal', nrm.clone());
-  if (uv) out.setAttribute('uv', uv.clone());
-  if (col) out.setAttribute('color', col.clone());
-  out.setIndex(keepIndices);
+  out.setAttribute('position', new THREE.BufferAttribute(newPos, 3));
+  if (newNrm) out.setAttribute('normal', new THREE.BufferAttribute(newNrm, 3));
+  if (newUV) out.setAttribute('uv', new THREE.BufferAttribute(newUV, 2));
+  if (newCol) out.setAttribute('color', new THREE.BufferAttribute(newCol, col.itemSize));
+  out.setIndex(newIndices);
+  // Recompute bounds AFTER slab deletion & vertex compaction!
   out.computeBoundingBox();
   out.computeBoundingSphere();
-  if (!nrm) out.computeVertexNormals();
-  return out;
+  if (!newNrm) out.computeVertexNormals();
+  return { geometry: out, stripped: true };
 }
 
 /**
@@ -576,7 +637,7 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   const lanternColors = shipDef.lanternColors || [shipDef.lanternColor ?? 0xff841f];
   const lanternHDRs = shipDef.lanternHDRs || [shipDef.lanternHDR ?? [3.5, 1.4, 0.35]];
 
-  const gltf = await loadRawGltf(shipDef.modelUrl);
+  const { gltf, usedFallback } = await loadRawGltf(shipDef.modelUrl);
   const modelRoot = gltf.scene.clone(true);
 
   // Strip embedded KHR_lights_punctual directional lights (blinding 4x intensity=10 sun units!)
@@ -588,37 +649,46 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     if (node.parent) node.parent.remove(node);
   }
 
-  // Detect bow forward heading BEFORE applying orientContainer rotation so sail billows straight forward
-  const rotY = detectForwardRotationY(modelRoot, shipDef.rotationOffsetY);
-  const bowLocalDir = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -rotY).normalize();
+  // MANDATORY PRE-BOUNDS PASS 1: Hide/remove flat display-slab child meshes before measuring
+  let clippedPedestal = removeFlatSlabChildMeshes(modelRoot);
 
-  const uWindTime = uniform(0);
-  const uShipSpeed = uniform(0);
-
-  let primaryHull = null;
-  let clippedPedestal = false;
-
+  // Strip ghost/water/ribbon VFX nodes before measuring or computing orientation
+  const removeNodes = [];
   modelRoot.traverse((obj) => {
     if (!obj.isMesh) return;
     const objName = (obj.name || '').toLowerCase();
     const origMatCheck = Array.isArray(obj.material) ? obj.material[0] : obj.material;
     const matName = (origMatCheck?.name || '').toLowerCase();
-    if (/ghost|trail|ribbon|aura|spirit|vfx|effect/i.test(objName) || /ghost|trail|ribbon|aura|spirit|vfx|effect/i.test(matName)) {
-      obj.visible = false;
-      obj.castShadow = false;
-      obj.receiveShadow = false;
-      return;
+    if (/ghost|trail|ribbon|aura|spirit|vfx|effect|water|plinth|pedestal|slab/i.test(objName) || /ghost|trail|ribbon|aura|spirit|vfx|effect|water/i.test(matName)) {
+      removeNodes.push(obj);
     }
+  });
+  for (const n of removeNodes) {
+    n.visible = false;
+    if (n.parent) n.parent.remove(n);
+  }
+
+  const uWindTime = uniform(0);
+  const uShipSpeed = uniform(0);
+
+  // MANDATORY PRE-BOUNDS PASS 2: Strip bottom 16% slab triangles & COMPACT vertex buffers
+  // on every AI warship mesh BEFORE computing bounding box, orientation, or scale!
+  let primaryHull = null;
+  const pendingMaterialJobs = [];
+  modelRoot.traverse((obj) => {
+    if (!obj.isMesh) return;
     obj.castShadow = true;
     obj.receiveShadow = true;
 
     let geo = obj.geometry;
-    const cutoffY = detectPedestalCutoffY(geo, shipDef.minClipRatio || 0);
-    if (cutoffY !== null) {
-      geo = clipGeometryBelowY(geo, cutoffY);
-      clippedPedestal = true;
+    if (!usedFallback && shipDef.modelUrl !== './ship.glb') {
+      const stripResult = stripBottomSlabAndCompact(geo, 0.16);
+      geo = stripResult.geometry;
+      if (stripResult.stripped) clippedPedestal = true;
     } else {
       geo = geo.clone();
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
     }
     if (!geo.attributes.normal) {
       computeSmoothNormals(geo);
@@ -629,8 +699,17 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     obj.geometry = geo;
 
     if (!primaryHull) primaryHull = obj;
-    obj.material = createAAAShipMaterial(origMat, sailTheme, uWindTime, uShipSpeed, bowLocalDir);
+    pendingMaterialJobs.push({ obj, origMat });
   });
+
+  // Now compute orientation, bowLocalDir, and scale strictly from CLEANED slab-free geometry!
+  modelRoot.updateMatrixWorld(true);
+  const rotY = detectForwardRotationY(modelRoot, shipDef.rotationOffsetY);
+  const bowLocalDir = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -rotY).normalize();
+
+  for (const job of pendingMaterialJobs) {
+    job.obj.material = createAAAShipMaterial(job.origMat, sailTheme, uWindTime, uShipSpeed, bowLocalDir);
+  }
 
   modelRoot.updateMatrixWorld(true);
   const rawBox = new THREE.Box3().setFromObject(modelRoot);
