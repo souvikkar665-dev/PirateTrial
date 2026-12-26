@@ -27,6 +27,11 @@ import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { getWaveHeightAt } from './ocean.js';
 import { spawnOceanSplash } from './splash.js';
 import { HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
+import {
+  safeLoadAsset,
+  createProceduralFallbackGltf,
+  createSolidDataTexture,
+} from './safeLoad.js';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -710,7 +715,15 @@ export async function createWorld(scene, gameState, hooks = {}) {
 
   const uWindTime = uniform(0);
 
-  const safeLoadEXR = (url) => exrLoader.loadAsync(url).catch(() => null);
+  const safeGltf = (url, kind) =>
+    safeLoadAsset(gltfLoader.loadAsync(url), createProceduralFallbackGltf(kind), 12000, url);
+  const safeTex = (url, r, g, b, isSRGB) =>
+    safeLoadAsset(texLoader.loadAsync(url), createSolidDataTexture(r, g, b, isSRGB), 12000, url);
+  // Heavy 2K EXR normal maps (~9-11 MB each): cap at 7.5s and gracefully fall back to procedural relief
+  const safeLoadEXR = (url) =>
+    safeLoadAsset(exrLoader.loadAsync(url), null, 7500, url);
+
+  if (hooks.onProgress) hooks.onProgress('RAISING HARBOR ISLANDS...');
 
   const [
     cliffGltf,
@@ -738,46 +751,46 @@ export async function createWorld(scene, gameState, hooks = {}) {
     forestDiff, forestArm, forestNor,
     grassDiff, grassArm, grassNor,
   ] = await Promise.all([
-    gltfLoader.loadAsync('/models/cliff/namaqualand_cliff_02_2k.gltf'),
-    gltfLoader.loadAsync('/models/boulder/namaqualand_boulder_02_2k.gltf'),
-    gltfLoader.loadAsync('/models/rock_moss/rock_moss_set_01_2k.gltf'),
-    gltfLoader.loadAsync('/models/pier/modular_wooden_pier_2k.gltf'),
-    gltfLoader.loadAsync('/models/cannon/cannon_01_2k.gltf'),
-    gltfLoader.loadAsync('/models/barrel/wine_barrel_01_2k.gltf'),
-    gltfLoader.loadAsync('/models/crate/wooden_crate_01_2k.gltf'),
-    gltfLoader.loadAsync('/models/lantern/Lantern_01_2k.gltf'),
-    gltfLoader.loadAsync('/models/fern/fern_02_2k.gltf'),
-    gltfLoader.loadAsync('/models/grass_clump/grass_medium_01_2k.gltf'),
-    gltfLoader.loadAsync('/models/branches/dry_branches_medium_01_2k.gltf'),
-    gltfLoader.loadAsync('/models/moss/moss_01_2k.gltf'),
-    gltfLoader.loadAsync('/models/bucket/wooden_bucket_01_2k.gltf'),
-    texLoader.loadAsync('/models/island_tree/textures/island_tree_01_diff_2k.jpg'),
-    texLoader.loadAsync('/models/island_tree/textures/island_tree_01_nor_gl_2k.jpg'),
-    texLoader.loadAsync('/models/island_tree/textures/island_tree_01_leaves_diff_2k.jpg'),
-    texLoader.loadAsync('/models/jacaranda/textures/jacaranda_tree_trunk_diff_2k.jpg'),
-    texLoader.loadAsync('/models/jacaranda/textures/jacaranda_tree_trunk_nor_gl_2k.jpg'),
-    texLoader.loadAsync('/models/jacaranda/textures/jacaranda_tree_leaves_diff_2k.jpg'),
-    texLoader.loadAsync('/textures/sand/textures/coast_sand_01_diff_2k.jpg'),
-    texLoader.loadAsync('/textures/sand/textures/coast_sand_01_arm_2k.jpg'),
-    safeLoadEXR('/textures/sand/textures/coast_sand_01_nor_gl_2k.exr'),
-    texLoader.loadAsync('/textures/cliff_rock/textures/coast_land_rocks_01_diff_2k.jpg'),
-    texLoader.loadAsync('/textures/cliff_rock/textures/coast_land_rocks_01_arm_2k.jpg'),
-    safeLoadEXR('/textures/cliff_rock/textures/coast_land_rocks_01_nor_gl_2k.exr'),
-    texLoader.loadAsync('/textures/mud/textures/mud_forest_diff_2k.jpg'),
-    texLoader.loadAsync('/textures/mud/textures/mud_forest_arm_2k.jpg'),
-    safeLoadEXR('/textures/mud/textures/mud_forest_nor_gl_2k.exr'),
-    texLoader.loadAsync('/textures/forest/textures/forest_ground_04_diff_2k.jpg'),
-    texLoader.loadAsync('/textures/forest/textures/forest_ground_04_arm_2k.jpg'),
-    safeLoadEXR('/textures/forest/textures/forest_ground_04_nor_gl_2k.exr'),
-    texLoader.loadAsync('/textures/grass/textures/leafy_grass_diff_2k.jpg'),
-    texLoader.loadAsync('/textures/grass/textures/leafy_grass_arm_2k.jpg'),
-    safeLoadEXR('/textures/grass/textures/leafy_grass_nor_gl_2k.exr'),
+    safeGltf('./models/cliff/namaqualand_cliff_02_2k.gltf', 'cliff'),
+    safeGltf('./models/boulder/namaqualand_boulder_02_2k.gltf', 'boulder'),
+    safeGltf('./models/rock_moss/rock_moss_set_01_2k.gltf', 'rock_moss'),
+    safeGltf('./models/pier/modular_wooden_pier_2k.gltf', 'pier'),
+    safeGltf('./models/cannon/cannon_01_2k.gltf', 'cannon'),
+    safeGltf('./models/barrel/wine_barrel_01_2k.gltf', 'barrel'),
+    safeGltf('./models/crate/wooden_crate_01_2k.gltf', 'crate'),
+    safeGltf('./models/lantern/Lantern_01_2k.gltf', 'lantern'),
+    safeGltf('./models/fern/fern_02_2k.gltf', 'fern'),
+    safeGltf('./models/grass_clump/grass_medium_01_2k.gltf', 'grass_clump'),
+    safeGltf('./models/branches/dry_branches_medium_01_2k.gltf', 'branches'),
+    safeGltf('./models/moss/moss_01_2k.gltf', 'moss'),
+    safeGltf('./models/bucket/wooden_bucket_01_2k.gltf', 'bucket'),
+    safeTex('./models/island_tree/textures/island_tree_01_diff_2k.jpg', 92, 78, 66, true),
+    safeTex('./models/island_tree/textures/island_tree_01_nor_gl_2k.jpg', 128, 128, 255, false),
+    safeTex('./models/island_tree/textures/island_tree_01_leaves_diff_2k.jpg', 48, 78, 42, true),
+    safeTex('./models/jacaranda/textures/jacaranda_tree_trunk_diff_2k.jpg', 88, 74, 62, true),
+    safeTex('./models/jacaranda/textures/jacaranda_tree_trunk_nor_gl_2k.jpg', 128, 128, 255, false),
+    safeTex('./models/jacaranda/textures/jacaranda_tree_leaves_diff_2k.jpg', 54, 86, 48, true),
+    safeTex('./textures/sand/textures/coast_sand_01_diff_2k.jpg', 132, 118, 96, true),
+    safeTex('./textures/sand/textures/coast_sand_01_arm_2k.jpg', 255, 165, 0, false),
+    safeLoadEXR('./textures/sand/textures/coast_sand_01_nor_gl_2k.exr'),
+    safeTex('./textures/cliff_rock/textures/coast_land_rocks_01_diff_2k.jpg', 86, 92, 98, true),
+    safeTex('./textures/cliff_rock/textures/coast_land_rocks_01_arm_2k.jpg', 255, 155, 0, false),
+    safeLoadEXR('./textures/cliff_rock/textures/coast_land_rocks_01_nor_gl_2k.exr'),
+    safeTex('./textures/mud/textures/mud_forest_diff_2k.jpg', 68, 56, 42, true),
+    safeTex('./textures/mud/textures/mud_forest_arm_2k.jpg', 255, 150, 0, false),
+    safeLoadEXR('./textures/mud/textures/mud_forest_nor_gl_2k.exr'),
+    safeTex('./textures/forest/textures/forest_ground_04_diff_2k.jpg', 64, 72, 46, true),
+    safeTex('./textures/forest/textures/forest_ground_04_arm_2k.jpg', 255, 170, 0, false),
+    safeLoadEXR('./textures/forest/textures/forest_ground_04_nor_gl_2k.exr'),
+    safeTex('./textures/grass/textures/leafy_grass_diff_2k.jpg', 56, 82, 44, true),
+    safeTex('./textures/grass/textures/leafy_grass_arm_2k.jpg', 255, 175, 0, false),
+    safeLoadEXR('./textures/grass/textures/leafy_grass_nor_gl_2k.exr'),
   ]);
 
-  islandLeafTex.colorSpace = THREE.SRGBColorSpace;
-  jacarandaLeafTex.colorSpace = THREE.SRGBColorSpace;
-  islandBarkTex.colorSpace = THREE.SRGBColorSpace;
-  jacarandaBarkTex.colorSpace = THREE.SRGBColorSpace;
+  if (islandLeafTex) islandLeafTex.colorSpace = THREE.SRGBColorSpace;
+  if (jacarandaLeafTex) jacarandaLeafTex.colorSpace = THREE.SRGBColorSpace;
+  if (islandBarkTex) islandBarkTex.colorSpace = THREE.SRGBColorSpace;
+  if (jacarandaBarkTex) jacarandaBarkTex.colorSpace = THREE.SRGBColorSpace;
 
   const terrainMat = createFiveLayerTerrainMaterial({
     sand: { diff: prepTilingTex(sandDiff, true), arm: prepTilingTex(sandArm, false), nor: prepTilingTex(sandNor, false, true) },

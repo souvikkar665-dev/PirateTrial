@@ -15,6 +15,7 @@ import { getWaveHeightAt } from './ocean.js';
 import { loadEnhancedShip } from './shipEnhancer.js';
 import { TUTORIAL_SHIP_DEF } from './gameState.js';
 import { initInput, isHeld } from './input.js';
+import { safeLoadAsset, createFallbackShipGltf } from './safeLoad.js';
 
 const TUTORIAL_TARGET_LENGTH = 35;
 const GHOST_NAME_RE = /ghost|trail|ribbon|aura|spirit|vfx|effect|water/i;
@@ -135,9 +136,14 @@ async function buildTutorialShipVisual() {
   dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
   gltfLoader.setDRACOLoader(dracoLoader);
 
-  const gltf = await gltfLoader.loadAsync('/ship.glb');
+  const gltf = await safeLoadAsset(
+    gltfLoader.loadAsync('./ship.glb'),
+    null,
+    12000,
+    './ship.glb'
+  );
   dracoLoader.dispose();
-  const rawModel = gltf.scene;
+  const rawModel = gltf?.scene ? gltf.scene : createFallbackShipGltf().scene;
 
   const uWindTime = uniform(0);
   const uWindStrength = uniform(1.0);

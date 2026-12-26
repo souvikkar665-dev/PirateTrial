@@ -82,16 +82,23 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
   let lastDamagedTime = -999;
   let latestElapsed = 0;
 
-  // Build each warship using the shared shipEnhancer pedestal clipper + TSL storm shaders
+  // Load all 6 enemy warships in parallel (shipEnhancer enforces 12s timeout + ./ship.glb fallback)
+  const visuals = await Promise.all(
+    SPAWN_MANIFEST.map((spec) => {
+      const def = ENEMY_TIERS[spec.tierIdx];
+      return loadEnhancedShip(def, {
+        isPlayer: false,
+        sailTheme: def.sailTheme,
+        lanternColor: def.lanternColor,
+        lanternHDR: def.lanternHDR,
+      });
+    })
+  );
+
   for (let i = 0; i < SPAWN_MANIFEST.length; i++) {
     const spec = SPAWN_MANIFEST[i];
     const def = ENEMY_TIERS[spec.tierIdx];
-    const visual = await loadEnhancedShip(def, {
-      isPlayer: false,
-      sailTheme: def.sailTheme,
-      lanternColor: def.lanternColor,
-      lanternHDR: def.lanternHDR,
-    });
+    const visual = visuals[i];
 
     const pivot = new THREE.Group();
     pivot.name = `Enemy_${def.id}_${i}`;

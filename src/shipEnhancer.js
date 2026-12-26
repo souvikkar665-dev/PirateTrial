@@ -25,6 +25,7 @@ import {
 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { safeLoadAsset, createFallbackShipGltf } from './safeLoad.js';
 
 const _gltfCache = new Map();
 let _loader = null;
@@ -41,10 +42,24 @@ function getLoader() {
 
 async function loadRawGltf(url) {
   const encodedUrl = encodeURI(url);
-  if (!_gltfCache.has(encodedUrl)) {
-    _gltfCache.set(encodedUrl, getLoader().loadAsync(encodedUrl));
+  if (_gltfCache.has(encodedUrl)) {
+    return _gltfCache.get(encodedUrl);
   }
-  return _gltfCache.get(encodedUrl);
+
+  const p = safeLoadAsset(getLoader().loadAsync(encodedUrl), null, 12000, url).then(async (gltf) => {
+    if (gltf?.scene) return gltf;
+    // Never cache failures — fall back gracefully to ./ship.glb, then procedural hull
+    _gltfCache.delete(encodedUrl);
+    if (url !== './ship.glb') {
+      console.warn(`[shipEnhancer] Falling back to ./ship.glb for ${url}`);
+      const fb = await safeLoadAsset(getLoader().loadAsync('./ship.glb'), null, 12000, './ship.glb');
+      if (fb?.scene) return fb;
+    }
+    return createFallbackShipGltf();
+  });
+
+  _gltfCache.set(encodedUrl, p);
+  return p;
 }
 
 /**

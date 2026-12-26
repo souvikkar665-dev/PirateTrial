@@ -121,12 +121,28 @@ async function init() {
   controls.target.set(0, 6.8, -8);
   controls.update();
 
-  // 1. Environment, Ocean, Tutorial Ship (/ship.glb), Storm & Cannons
-  setLoadingLabel('Charting the storm…');
+  let loadingDismissed = false;
+  const dismissLoading = () => {
+    if (loadingDismissed) return;
+    loadingDismissed = true;
+    loadingOverlay.classList.add('is-hidden');
+  };
+
+  // Hard 15-second startup failsafe — never trap the player on the loading overlay
+  const startupFailsafeTimer = setTimeout(() => {
+    console.warn('[startup] 15s failsafe triggered — revealing scene while background assets finish.');
+    dismissLoading();
+  }, 15000);
+
+  // 1. Storm Sky, Ocean, Starter Ship (/ship.glb), Storm Audio & Cannons
+  setLoadingLabel('LOADING STORM SKY...');
   const env = await setupEnvironment(scene);
+
+  setLoadingLabel('SCULPTING OCEAN...');
   const ocean = createOcean(env.sunDirection);
   scene.add(ocean.mesh);
 
+  setLoadingLabel('MOORING STARTER SHIP...');
   const ship = await loadShip(scene, { x: 0, z: 0, heading: Math.PI });
   const storm = createStorm(scene, env);
   const cannons = initCannons(scene, ship, camera, controls, storm.audioCtx, storm.masterCompressor);
@@ -174,10 +190,11 @@ async function init() {
   }
 
   // 2. Archipelago Islands, Harbor Pier, Foliage & Interactive Sea Props
-  setLoadingLabel('Raising harbor islands & fleet…');
+  setLoadingLabel('RAISING HARBOR ISLANDS...');
   const world = await createWorld(scene, gameState, {
     audioCtx: storm.audioCtx,
     masterCompressor: storm.masterCompressor,
+    onProgress: (label) => setLoadingLabel(label),
     onBarrelExplosion: (pos) => cannons.spawnExternalBurst(pos, 1.85, 0, true),
   });
   ship.setCollisionResolver(world.resolveIslandCollision);
@@ -195,13 +212,30 @@ async function init() {
     }
   });
 
-  // 3. 4-Tier Enemy Warship Fleet
-  setLoadingLabel('Summoning storm raiders…');
-  const enemies = await createEnemies(scene, gameState, world, {
+  // 3. Stream 4-Tier Enemy Warship Fleet cleanly without blocking first frame!
+  let enemies = null;
+  const enemiesProxy = {
+    toggleTargetLock: (p) => (enemies ? enemies.toggleTargetLock(p) : null),
+    clearTargetLock: () => (enemies ? enemies.clearTargetLock() : false),
+    getActiveEnemyBarInfo: (p) => (enemies ? enemies.getActiveEnemyBarInfo(p) : null),
+    getReticleEnemies: (p) => (enemies ? enemies.getReticleEnemies(p) : []),
+    getRadarBlips: () => (enemies ? enemies.getRadarBlips() : []),
+    applySplashDamage: (bp, r, d, t) => (enemies ? enemies.applySplashDamage(bp, r, d, t) : undefined),
+    checkProjectileHit: (proj, t, d) => (enemies ? enemies.checkProjectileHit(proj, t, d) : false),
+  };
+
+  setLoadingLabel('MOORING FLEET...');
+  createEnemies(scene, gameState, world, {
     onImpactBurst: (pos, scale) => cannons.spawnExternalBurst(pos, scale, 0, false),
     onExplosion: (pos, scale) => cannons.spawnExternalBurst(pos, scale, 0, true),
     onEnemyFire: (pos, pan) => cannons.spawnExternalBurst(pos, 0.72, pan, true),
-  });
+  })
+    .then((fleet) => {
+      enemies = fleet;
+    })
+    .catch((err) => {
+      console.warn('[startup] Enemy fleet failed to initialize:', err?.message || err);
+    });
 
   // 4. Dock-Only 6-Ship Shipyard Carousel ([B]) — register before targeting so Escape closes modal first
   const dockyard = createDockyard(gameState, ship, {
@@ -209,7 +243,7 @@ async function init() {
   });
 
   // 5. Dual-Layer AAA Enemy Boss Bar (delayed ghost drain) + 3D-Projected Reticles
-  const targeting = createTargeting(enemies, gameState, () => ship.position);
+  const targeting = createTargeting(enemiesProxy, gameState, () => ship.position);
 
   // Keep cannons synced whenever player swaps ships at the Harbor Dock
   ship.setOnSwapCallback((updatedShip, muzzleData) => {
@@ -220,10 +254,10 @@ async function init() {
   cannons.setCombatHooks({
     onVolleyFired: () => gameState.recordTutorialVolley(),
     onProjectileHitCheck: (proj, elapsed) => {
-      if (world.checkBarrelHit(proj, elapsed, (blastPos, rad, dmg) => enemies.applySplashDamage(blastPos, rad, dmg, elapsed))) {
+      if (world.checkBarrelHit(proj, elapsed, (blastPos, rad, dmg) => enemiesProxy.applySplashDamage(blastPos, rad, dmg, elapsed))) {
         return true;
       }
-      if (enemies.checkProjectileHit(proj, elapsed, proj.damage || 60)) {
+      if (enemiesProxy.checkProjectileHit(proj, elapsed, proj.damage || 60)) {
         return true;
       }
       const envHit = world.checkEnvironmentHit(proj);
@@ -365,7 +399,7 @@ async function init() {
       gameState.enterMainWorld('complete');
     }
 
-    enemies.update(delta, elapsedTime, camera, ship, respawnAtHarbor);
+    if (enemies) enemies.update(delta, elapsedTime, camera, ship, respawnAtHarbor);
     controls.update();
 
     // Update Top-Center AAA Enemy Boss Bar (with delayed ghost drain) + 3D-Projected Reticles
@@ -422,7 +456,7 @@ async function init() {
     }
 
     if (enemyBlipPool.length > 0) {
-      const blips = enemies.getRadarBlips();
+      const blips = enemiesProxy.getRadarBlips();
       const count = Math.min(enemyBlipPool.length, blips.length);
       for (let i = 0; i < enemyBlipPool.length; i++) {
         const el = enemyBlipPool[i];
@@ -560,7 +594,8 @@ async function init() {
 
     if (!firstFrameRendered) {
       firstFrameRendered = true;
-      loadingOverlay.classList.add('is-hidden');
+      clearTimeout(startupFailsafeTimer);
+      dismissLoading();
     }
   });
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import { safeLoadAsset, createFallbackSkyTexture } from './safeLoad.js';
 import {
   abs,
   cameraPosition,
@@ -292,7 +293,12 @@ function createSeaSprayMist(scene) {
  */
 export async function setupEnvironment(scene) {
   const hdrLoader = new HDRLoader();
-  const envTexture = await hdrLoader.loadAsync('/sky.hdr');
+  const envTexture = await safeLoadAsset(
+    hdrLoader.loadAsync('./sky.hdr'),
+    createFallbackSkyTexture(),
+    12000,
+    './sky.hdr'
+  );
   envTexture.mapping = THREE.EquirectangularReflectionMapping;
 
   scene.environment = envTexture;
