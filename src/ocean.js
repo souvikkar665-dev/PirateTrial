@@ -33,37 +33,34 @@ const OCEAN_SEGMENTS = 220;
 const GRID_CELL = OCEAN_SIZE / OCEAN_SEGMENTS;
 
 /**
- * 7 non-harmonic domain-warped Gerstner wave directions driving both the
- * WebGPU/TSL vertex displacement and CPU-side ship/prop buoyancy sampling.
- * Irrational ratios eliminate repeating checkerboard swells across open seas.
+ * Cinema-grade multi-scale storm wave hierarchy (CPU + GPU synced):
+ *  - 2 Massive Primary Storm Swells (wavelength 89–108 units, height 2.6–3.0 units)
+ *  - 3 Medium Cross-Seas (wavelength 29–42 units, height 0.8–1.1 units)
+ * Zero cobweb lines — fine wind-chop ripples live cleanly in normalNode!
  */
 export const WAVE_COMPONENTS = [
-  { dirX: 0.8712, dirZ: 0.4909, amp: 0.68, k: 0.113, speed: 1.31, steepness: 0.82 },
-  { dirX: -0.4631, dirZ: 0.8863, amp: 0.44, k: 0.187, speed: 1.69, steepness: 0.54 },
-  { dirX: 0.9618, dirZ: -0.2738, amp: 0.27, k: 0.319, speed: 2.13, steepness: 0.34 },
-  { dirX: 0.2895, dirZ: -0.9572, amp: 0.19, k: 0.503, speed: 2.67, steepness: 0.23 },
-  { dirX: -0.8124, dirZ: -0.5831, amp: 0.13, k: 0.811, speed: 3.19, steepness: 0.15 },
-  { dirX: 0.1476, dirZ: 0.9890, amp: 0.08, k: 1.297, speed: 3.89, steepness: 0.09 },
-  { dirX: -0.6293, dirZ: 0.7772, amp: 0.05, k: 1.973, speed: 4.61, steepness: 0.05 },
+  // 2 Massive Primary Storm Swells (k = 2π/λ)
+  { dirX: 0.8829, dirZ: 0.4695, amp: 1.42, k: 0.0582, speed: 1.18, steepness: 1.32 }, // λ = 108m, H ≈ 2.84m
+  { dirX: -0.3907, dirZ: 0.9205, amp: 1.30, k: 0.0706, speed: 1.34, steepness: 1.14 }, // λ = 89m,  H ≈ 2.60m
+  // 3 Medium Cross-Seas angled organically across primary swells
+  { dirX: 0.9511, dirZ: -0.3090, amp: 0.54, k: 0.1496, speed: 1.88, steepness: 0.52 }, // λ = 42m,  H ≈ 1.08m
+  { dirX: 0.2588, dirZ: -0.9659, amp: 0.48, k: 0.1795, speed: 2.14, steepness: 0.44 }, // λ = 35m,  H ≈ 0.96m
+  { dirX: -0.7880, dirZ: -0.6157, amp: 0.42, k: 0.2167, speed: 2.46, steepness: 0.36 }, // λ = 29m,  H ≈ 0.84m
 ];
 
 export const MAX_WAVE_AMP = WAVE_COMPONENTS.reduce((sum, w) => sum + w.amp, 0);
 
 const invSmoothstep = (low, high, x) => float(1.0).sub(smoothstep(low, high, x));
 
-/**
- * Shared non-harmonic domain warp used identically on CPU and GPU so waves
- * bend organically instead of forming sterile parallel stripes.
- */
 function warpXZCPU(x, z, t) {
-  const wx = x + Math.sin(z * 0.023 + t * 0.21) * 4.2 + Math.cos(x * 0.017 - t * 0.14) * 2.8;
-  const wz = z + Math.cos(x * 0.021 - t * 0.19) * 4.2 + Math.sin(z * 0.019 + t * 0.16) * 2.8;
+  const wx = x + Math.sin(z * 0.014 + t * 0.16) * 5.2 + Math.cos(x * 0.011 - t * 0.11) * 3.4;
+  const wz = z + Math.cos(x * 0.013 - t * 0.15) * 5.2 + Math.sin(z * 0.012 + t * 0.12) * 3.4;
   return [wx, wz];
 }
 
 /**
- * World-space ocean vertical wave height sampled at (x, z, t) using the exact
- * 7 domain-warped Gerstner wave components with fixed-point crest refinement.
+ * World-space ocean vertical wave height sampled identically to the GPU vertex
+ * displacement so ships, splashes, and floating props ride the rolling swells.
  */
 export function sampleOceanHeight(x, z, t) {
   const [wx, wz] = warpXZCPU(x, z, t);
@@ -89,12 +86,13 @@ export function sampleOceanHeight(x, z, t) {
 export const getWaveHeightAt = sampleOceanHeight;
 
 /**
- * Storm ocean (220x220 WebGPU/TSL):
- *  - 7 non-harmonic domain-warped Gerstner waves over deep navy-slate (#030911)
- *  - Translucent sea-green crest SSS (#0a363d) + fine cellular peak/wake foam
- *  - Clamped, capillary-broken lantern reflections (<= 1.35) matching the active
- *    ship's distinct lantern palette (zero overblown blinding white blobs!)
- *  - Seamless horizon melt into FogExp2(0x080d14, 0.0044)
+ * Cinematic Storm Ocean (220x220 WebGPU/TSL):
+ *  - ZERO spider-cobweb cellular lines!
+ *  - 2 massive primary storm swells + 3 medium cross-seas + 3 capillary ripple octaves
+ *  - Deep abyssal navy-teal (#020811) + emerald-teal backlit crest SSS (#093840)
+ *  - Soft FBM aerated seafoam confined strictly to steep breaking tips
+ *    (crestFactor > 0.82), hull waterline contact, and bow/stern V-wakes
+ *  - Clamped capillary-broken lantern reflections (<= 1.35)
  */
 export function createOcean(sunDirection) {
   const uTime = uniform(0);
@@ -104,7 +102,6 @@ export function createOcean(sunDirection) {
   const uFogColor = uniform(new THREE.Color(0x080d14));
   const uMeshSnapXZ = uniform(new THREE.Vector2(0, 0));
 
-  // Live WASD ship uniforms
   const uShipPosXZ = uniform(new THREE.Vector2(0, 0));
   const uShipForwardXZ = uniform(new THREE.Vector2(0, 1));
   const uShipRightXZ = uniform(new THREE.Vector2(1, 0));
@@ -112,7 +109,6 @@ export function createOcean(sunDirection) {
   const uHullHalfBeam = uniform(4.1);
   const uHullHalfLen = uniform(9.2);
 
-  // Live swinging ship lantern positions & distinct per-ship colors
   const uLantern0 = uniform(new THREE.Vector3(0, 6, 12));
   const uLantern1 = uniform(new THREE.Vector3(2.6, 8.5, 0.2));
   const uLantern2 = uniform(new THREE.Vector3(0, 13, -16));
@@ -127,13 +123,12 @@ export function createOcean(sunDirection) {
   const worldRestXZ = positionLocal.xz.add(uMeshSnapXZ);
 
   const evaluateGerstner = (xz, t) => {
-    // Domain warp breaking up linear periodic swell ridges
     const wx = xz.x
-      .add(sin(xz.y.mul(0.023).add(t.mul(0.21))).mul(4.2))
-      .add(cos(xz.x.mul(0.017).sub(t.mul(0.14))).mul(2.8));
+      .add(sin(xz.y.mul(0.014).add(t.mul(0.16))).mul(5.2))
+      .add(cos(xz.x.mul(0.011).sub(t.mul(0.11))).mul(3.4));
     const wz = xz.y
-      .add(cos(xz.x.mul(0.021).sub(t.mul(0.19))).mul(4.2))
-      .add(sin(xz.y.mul(0.019).add(t.mul(0.16))).mul(2.8));
+      .add(cos(xz.x.mul(0.013).sub(t.mul(0.15))).mul(5.2))
+      .add(sin(xz.y.mul(0.012).add(t.mul(0.12))).mul(3.4));
     const warpedXZ = vec2(wx, wz);
 
     let dx = float(0);
@@ -149,7 +144,7 @@ export function createOcean(sunDirection) {
     let dZdZ = float(1);
 
     const localDist = length(positionLocal.xz);
-    const fade = invSmoothstep(float(220.0), float(780.0), localDist);
+    const fade = invSmoothstep(float(280.0), float(820.0), localDist);
 
     for (const w of WAVE_COMPONENTS) {
       const dirX = float(w.dirX);
@@ -182,12 +177,7 @@ export function createOcean(sunDirection) {
     const tangentZ = vec3(dXdZ, dYdZ, dZdZ);
     const normal = normalize(cross(tangentZ, tangentX));
 
-    return {
-      offset: vec3(dx, dy, dz),
-      normal,
-      height: dy,
-      fade,
-    };
+    return { offset: vec3(dx, dy, dz), normal, height: dy, fade };
   };
 
   const waveData = evaluateGerstner(worldRestXZ, uTime);
@@ -196,55 +186,51 @@ export function createOcean(sunDirection) {
   const vWaveFade = varying(waveData.fade, 'vWaveFade');
   const vWorldRestXZ = varying(worldRestXZ, 'vWorldRestXZ');
 
-  // 3 scrolling procedural normal octaves including crisp capillary ripples to scatter lantern glints
+  // 3 multi-directional scrolling capillary/wind-chop normal octaves (no web lines!)
   const rippleHeight = Fn(([p, t]) => {
-    const chopUV = p.mul(0.30).add(vec2(t.mul(0.38), t.mul(0.22)));
-    const crossUV = p.mul(0.84).add(vec2(t.mul(-0.35), t.mul(0.51)));
-    const capillaryUV = p.mul(2.65).add(vec2(t.mul(0.71), t.mul(-0.58)));
+    const chopA = p.mul(0.24).add(vec2(t.mul(0.32), t.mul(0.19)));
+    const chopB = p.mul(0.68).add(vec2(t.mul(-0.34), t.mul(0.46)));
+    const capillary = p.mul(1.95).add(vec2(t.mul(0.64), t.mul(-0.52)));
 
-    return mx_noise_float(chopUV)
-      .mul(0.45)
-      .add(mx_noise_float(crossUV).mul(0.30))
-      .add(mx_noise_float(capillaryUV).mul(0.25));
+    return mx_noise_float(chopA).mul(0.48)
+      .add(mx_noise_float(chopB).mul(0.30))
+      .add(mx_noise_float(capillary).mul(0.22));
   });
 
   const perturbedWorldNormal = Fn(() => {
     const baseN = normalize(vWaveNormal);
     const camDist = length(positionWorld.sub(cameraPosition));
-    const detailFade = invSmoothstep(float(40.0), float(410.0), camDist).mul(
-      float(0.20).add(vWaveFade.mul(0.80))
+    const detailFade = invSmoothstep(float(45.0), float(430.0), camDist).mul(
+      float(0.22).add(vWaveFade.mul(0.78))
     );
 
-    const eps = float(0.14);
+    const eps = float(0.15);
     const hC = rippleHeight(vWorldRestXZ, uTime);
     const hX = rippleHeight(vWorldRestXZ.add(vec2(eps, 0.0)), uTime);
     const hZ = rippleHeight(vWorldRestXZ.add(vec2(0.0, eps)), uTime);
 
     const gradX = hX.sub(hC).div(eps);
     const gradZ = hZ.sub(hC).div(eps);
-    const strength = float(0.32).mul(detailFade);
+    const strength = float(0.34).mul(detailFade);
 
     return normalize(baseN.add(vec3(gradX.negate().mul(strength), 0.0, gradZ.negate().mul(strength))));
   })();
 
-  // Fine cellular seafoam along breaking peaks, hull contact & bow/stern wakes
+  // Clean crest-only FBM seafoam (ZERO Voronoi/abs cobweb lines!) + ship bow/V-wake
   const foamMask = Fn(() => {
-    const crestNorm = clamp(vWaveHeight.div(float(MAX_WAVE_AMP * 0.78)).mul(0.5).add(0.5), 0.0, 1.0);
-    const slope = float(1.0).sub(clamp(perturbedWorldNormal.y, 0.0, 1.0));
+    const crestFactor = clamp(vWaveHeight.div(float(MAX_WAVE_AMP * 0.72)).mul(0.5).add(0.5), 0.0, 1.0);
 
-    const f1 = mx_noise_float(vWorldRestXZ.mul(0.31).add(vec2(uTime.mul(0.22), uTime.mul(0.14))));
-    const f2 = mx_noise_float(vWorldRestXZ.mul(0.95).add(vec2(uTime.mul(-0.34), uTime.mul(0.27))));
-    const f3 = mx_noise_float(vWorldRestXZ.mul(2.55).add(vec2(uTime.mul(0.50), uTime.mul(-0.42))));
-    const laceRaw = f1.mul(0.45).add(f2.mul(0.32)).add(f3.mul(0.23)).mul(0.5).add(0.5);
-    const webMask = clamp(float(1.0).sub(abs(f2).mul(0.78)).mul(laceRaw.mul(1.28)), 0.0, 1.0);
-    const bubbles = smoothstep(float(0.28), float(0.78), webMask);
+    // Smooth organic multi-octave FBM noise (no abs() ridge lines!)
+    const f1 = mx_noise_float(vWorldRestXZ.mul(0.18).add(vec2(uTime.mul(0.14), uTime.mul(0.09)))).mul(0.5).add(0.5);
+    const f2 = mx_noise_float(vWorldRestXZ.mul(0.52).add(vec2(uTime.mul(-0.22), uTime.mul(0.18)))).mul(0.5).add(0.5);
+    const f3 = mx_noise_float(vWorldRestXZ.mul(1.35).add(vec2(uTime.mul(0.34), uTime.mul(-0.28)))).mul(0.5).add(0.5);
+    const fbmSoft = f1.mul(0.50).add(f2.mul(0.32)).add(f3.mul(0.18));
 
-    const crestFoam = smoothstep(float(0.66), float(0.93), crestNorm.add(laceRaw.sub(0.5).mul(0.28)))
-      .mul(bubbles);
-    const slopeFoam = smoothstep(float(0.09), float(0.26), slope.add(laceRaw.sub(0.54).mul(0.08)))
-      .mul(0.46);
+    // (a) Strictly upper breaking wave tips ONLY (crestFactor > 0.82)
+    const crestMask = smoothstep(float(0.82), float(0.98), crestFactor.add(fbmSoft.sub(0.5).mul(0.14)));
+    const crestFoam = crestMask.mul(smoothstep(float(0.36), float(0.78), fbmSoft)).mul(0.92);
 
-    // Live ship-local hull waterline contact foam & WASD bow/stern wake
+    // (c) Submerged hull waterline contact foam & bow/stern V-wake
     const relXZ = vWorldRestXZ.sub(uShipPosXZ);
     const lx = dot(relXZ, uShipRightXZ);
     const lz = dot(relXZ, uShipForwardXZ);
@@ -253,74 +239,74 @@ export function createOcean(sunDirection) {
     const taper = float(1.0).sub(smoothstep(uHullHalfLen.mul(0.28), uHullHalfLen.mul(0.98), lz).mul(0.64));
     const hullEllip = length(vec2(lx.div(max(uHullHalfBeam.mul(taper), float(1.1))), zMid.div(uHullHalfLen)));
     const contactBand = invSmoothstep(float(0.96), float(1.36), hullEllip)
-      .mul(smoothstep(float(0.58), float(0.88), hullEllip));
-    const contactFoam = contactBand.mul(float(0.62).add(bubbles.mul(0.68))).mul(1.05);
+      .mul(smoothstep(float(0.60), float(0.88), hullEllip));
+    const contactFoam = contactBand.mul(smoothstep(float(0.28), float(0.72), fbmSoft)).mul(0.96);
 
     const absSpeed = abs(uShipSpeed);
     const wakeGain = clamp(absSpeed.div(float(6.5)), float(0.18), float(1.0));
     const distBehindBow = uHullHalfLen.mul(0.78).sub(lz);
     const bowActive = smoothstep(float(-0.4), float(1.5), distBehindBow)
-      .mul(invSmoothstep(float(14.0), float(52.0), distBehindBow));
+      .mul(invSmoothstep(float(14.0), float(56.0), distBehindBow));
     const vSpread = uHullHalfBeam.mul(0.48).add(max(distBehindBow, float(0.0)).mul(0.36));
     const armDist = abs(abs(lx).sub(vSpread));
-    const bowArms = invSmoothstep(float(0.7), float(2.6), armDist)
+    const bowArms = invSmoothstep(float(0.65), float(2.5), armDist)
       .mul(bowActive)
-      .mul(bubbles)
+      .mul(smoothstep(float(0.32), float(0.78), fbmSoft))
       .mul(wakeGain)
-      .mul(0.92);
+      .mul(0.88);
 
     const aftDist = uHullHalfLen.negate().sub(lz);
     const aftActive = smoothstep(float(-1.5), float(1.5), aftDist)
-      .mul(invSmoothstep(float(10.0), float(48.0), aftDist));
+      .mul(invSmoothstep(float(10.0), float(50.0), aftDist));
     const aftWidth = uHullHalfBeam.mul(0.83).add(max(aftDist, float(0.0)).mul(0.16));
     const sternCore = invSmoothstep(float(0.3), aftWidth, abs(lx))
       .mul(aftActive)
-      .mul(float(0.45).add(bubbles.mul(0.65)))
+      .mul(smoothstep(float(0.25), float(0.72), fbmSoft))
       .mul(clamp(absSpeed.div(float(4.5)), float(0.15), float(1.0)))
-      .mul(0.85);
+      .mul(0.82);
 
-    const distFade = invSmoothstep(float(110.0), float(480.0), length(positionWorld.sub(cameraPosition)));
-    return clamp(max(max(crestFoam, slopeFoam), max(contactFoam, max(bowArms, sternCore))).mul(distFade), 0.0, 1.0);
+    const distFade = invSmoothstep(float(140.0), float(520.0), length(positionWorld.sub(cameraPosition)));
+    return clamp(max(crestFoam, max(contactFoam, max(bowArms, sternCore))).mul(distFade), 0.0, 1.0);
   })();
 
   const horizonDist = length(positionWorld.xz.sub(cameraPosition.xz));
-  const horizonFade = smoothstep(float(230.0), float(650.0), horizonDist);
+  const horizonFade = smoothstep(float(260.0), float(720.0), horizonDist);
 
-  // Deep navy-slate optics (#030911) + subtle translucent sea-green wave crests (#0a363d)
+  // Deep abyssal dark navy-teal (#020811) + translucent emerald-teal crest SSS (#093840)
   const viewDir = normalize(cameraPosition.sub(positionWorld));
   const ndotv = clamp(dot(perturbedWorldNormal, viewDir), 0.0, 1.0);
   const schlickFresnel = float(0.035).add(
     float(0.965).mul(pow(max(float(0.0001), float(1.0).sub(ndotv)), float(5.0)))
   );
 
-  const deepNavySlate = color(0x030911);
-  const midStormWater = color(0x05141e);
-  const seaGreenCrest = color(0x0a363d);
-  const foamColor = color(0xd2e2ec);
+  const abyssalNavy = color(0x020811);
+  const deepStormTeal = color(0x04131c);
+  const crestEmerald = color(0x093840);
+  const foamColor = color(0xd8e8f2);
 
   const heightNorm = clamp(vWaveHeight.div(float(MAX_WAVE_AMP)).mul(0.5).add(0.5), 0.0, 1.0);
   const backLightDir = normalize(mix(uSunDir, uLightningDir, clamp(uLightningBoost, 0.0, 1.0)));
-  const sssView = pow(clamp(dot(viewDir.negate(), backLightDir), 0.0001, 1.0), float(2.5));
-  const thinCrest = smoothstep(float(0.46), float(0.96), heightNorm);
+  const sssView = pow(clamp(dot(viewDir.negate(), backLightDir), 0.0001, 1.0), float(2.8));
+  // Subtle translucent emerald-teal strictly inside the thinnest upper wave crests when backlit
+  const thinCrest = smoothstep(float(0.68), float(0.96), heightNorm);
   const sssMask = thinCrest
-    .mul(sssView.mul(0.75).add(float(1.0).sub(abs(viewDir.y)).mul(0.40)))
-    .mul(float(0.46).add(uLightningBoost.mul(0.95)));
+    .mul(sssView.mul(0.85).add(float(1.0).sub(abs(viewDir.y)).mul(0.28)))
+    .mul(float(0.45).add(uLightningBoost.mul(0.95)));
 
-  const waterBase = mix(deepNavySlate, midStormWater, heightNorm.mul(0.62).add(schlickFresnel.mul(0.38)));
-  const waterWithSSS = mix(waterBase, seaGreenCrest, clamp(sssMask, 0.0, 0.72));
+  const waterBase = mix(abyssalNavy, deepStormTeal, heightNorm.mul(0.55).add(schlickFresnel.mul(0.45)));
+  const waterWithSSS = mix(waterBase, crestEmerald, clamp(sssMask, 0.0, 0.68));
   const waterWithFoam = mix(waterWithSSS, foamColor, foamMask);
   const albedoNode = mix(waterWithFoam, uFogColor, horizonFade);
 
-  // Capillary-broken vertical glint lantern reflections CLAMPED to <= 1.35 (zero blinding blobs!)
+  // Glossy Fresnel sky, lightning & clamped capillary-broken ship lantern glints (<= 1.35)
   const reflDir = reflect(viewDir.negate(), perturbedWorldNormal);
-  const skyCloudRefl = mix(color(0x070d14), color(0x1b2838), smoothstep(float(0.0), float(0.52), reflDir.y));
-  const breakSpec = min(pow(max(dot(reflDir, uSunDir), float(0.0001)), float(38.0)).mul(0.28), float(0.45));
+  const skyCloudRefl = mix(color(0x060b12), color(0x1b2838), smoothstep(float(0.0), float(0.52), reflDir.y));
+  const breakSpec = min(pow(max(dot(reflDir, uSunDir), float(0.0001)), float(42.0)).mul(0.28), float(0.45));
   const boltSpec = min(
-    pow(max(dot(reflDir, uLightningDir), float(0.0001)), float(24.0)).mul(uLightningBoost).mul(1.2),
+    pow(max(dot(reflDir, uLightningDir), float(0.0001)), float(26.0)).mul(uLightningBoost).mul(1.25),
     float(1.35)
   );
 
-  // High-frequency sparkle shimmer mask driven by capillary wave ripples
   const shimmerBreak = smoothstep(
     float(0.22),
     float(0.84),
@@ -332,19 +318,19 @@ export function createOcean(sunDirection) {
     const d = length(toL);
     const lDir = toL.div(max(d, float(0.001)));
     const att = float(1.0).div(float(1.0).add(d.mul(d).mul(0.011)));
-    // Tight vertical-glint exponent broken by capillary normal ripples
     const sharp = pow(max(dot(reflDir, lDir), float(0.0001)), float(72.0));
     const soft = pow(max(dot(reflDir, lDir), float(0.0001)), float(14.0)).mul(0.10);
     const raw = sharp.add(soft).mul(att).mul(1.85).mul(float(0.48).add(shimmerBreak.mul(0.68)));
     return lCol.mul(min(raw, float(0.95)));
   };
 
-  const totalLanternGlintRaw = lanternSpec(uLantern0, uLanternCol0)
-    .add(lanternSpec(uLantern1, uLanternCol1))
-    .add(lanternSpec(uLantern2, uLanternCol2))
-    .mul(uLanternGlow);
-  // Strict per-channel clamp <= 1.35 preventing overblown glare washouts on bloom
-  const clampedLanternGlint = min(totalLanternGlintRaw, vec3(1.35, 1.35, 1.35));
+  const clampedLanternGlint = min(
+    lanternSpec(uLantern0, uLanternCol0)
+      .add(lanternSpec(uLantern1, uLanternCol1))
+      .add(lanternSpec(uLantern2, uLanternCol2))
+      .mul(uLanternGlow),
+    vec3(1.35, 1.35, 1.35)
+  );
 
   const stormSheen = skyCloudRefl
     .add(color(0x5c738f).mul(breakSpec))
@@ -356,14 +342,14 @@ export function createOcean(sunDirection) {
     .mul(float(1.0).sub(foamMask.mul(0.75)))
     .mul(float(1.0).sub(horizonFade));
 
-  const wetRoughness = mix(float(0.085), float(0.88), foamMask);
+  const wetRoughness = mix(float(0.075), float(0.88), foamMask);
   const roughnessNode = mix(wetRoughness, float(1.0), horizonFade);
-  const metalnessNode = mix(mix(float(0.20), float(0.0), foamMask), float(0.0), horizonFade);
+  const metalnessNode = mix(mix(float(0.22), float(0.0), foamMask), float(0.0), horizonFade);
 
   const material = new THREE.MeshStandardNodeMaterial({
-    roughness: 0.085,
-    metalness: 0.20,
-    envMapIntensity: 0.58,
+    roughness: 0.075,
+    metalness: 0.22,
+    envMapIntensity: 0.62,
   });
 
   material.positionNode = positionLocal.add(waveData.offset);
@@ -394,12 +380,8 @@ export function createOcean(sunDirection) {
     ) {
       uTime.value = elapsedTime;
       uLightningBoost.value = lightningStrength;
-      if (lightningPos) {
-        uLightningDir.value.copy(lightningPos).normalize();
-      }
-      if (fogColor) {
-        uFogColor.value.copy(fogColor);
-      }
+      if (lightningPos) uLightningDir.value.copy(lightningPos).normalize();
+      if (fogColor) uFogColor.value.copy(fogColor);
       if (shipMotion) {
         const snapX = Math.floor(shipMotion.position.x / GRID_CELL) * GRID_CELL;
         const snapZ = Math.floor(shipMotion.position.z / GRID_CELL) * GRID_CELL;

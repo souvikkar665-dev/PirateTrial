@@ -217,18 +217,23 @@ function detectForwardRotationY(rawRoot, overrideRotY = null) {
 }
 
 /**
- * Samples the ship's baked diffuse map once on a small 128x128 canvas to build
- * per-vertex `aSailPin` (0 at top yardarms -> 1 in lower sail belly) so ONLY
- * actual sailcloth billows in the storm wind while masts, hulls & cannons stay rigid!
+ * Computes spatial + texture-luminance vertex wind weights for ALL player and
+ * enemy ships (even merged single-mesh AI GLBs with generic node names!):
+ *  - aSailWeight: 0 below gun deck (relY <= 0.34), pinned near 0 along spar/yardarm
+ *                 bands above deck, peaking across sailcloth bellies & lower edges.
+ *  - aRigWeight:  0 below gun deck (relY <= 0.34), smoothly ramping upward so
+ *                 rigging ropes, shrouds, topmasts & pennants whip in storm gusts.
  */
-function addSailBillowAttribute(geometry, origMat) {
+function addSpatialWindAttributes(geometry, origMat) {
   const pos = geometry.attributes.position;
   const uv = geometry.attributes.uv;
   const count = pos.count;
-  const pinArr = new Float32Array(count);
+  const sailArr = new Float32Array(count);
+  const rigArr = new Float32Array(count);
 
-  if (!pos || !uv) {
-    geometry.setAttribute('aSailPin', new THREE.BufferAttribute(pinArr, 1));
+  if (!pos || count === 0) {
+    geometry.setAttribute('aSailPin', new THREE.BufferAttribute(sailArr, 1));
+    geometry.setAttribute('aRigWeight', new THREE.BufferAttribute(rigArr, 1));
     return;
   }
 
@@ -239,12 +244,13 @@ function addSailBillowAttribute(geometry, origMat) {
     if (y > maxY) maxY = y;
   }
   const dy = Math.max(maxY - minY, 0.001);
+  const deckCutoff = 0.34;
 
-  // Sample baked texture once onto an offscreen 128x128 2D canvas if available
+  // Sample baked diffuse map once on a small 128x128 canvas to boost true sailcloth
   let texPixels = null;
   const texW = 128, texH = 128;
   const img = origMat?.map?.image;
-  if (img && typeof document !== 'undefined') {
+  if (img && uv && typeof document !== 'undefined') {
     try {
       const c = document.createElement('canvas');
       c.width = texW;
@@ -257,13 +263,19 @@ function addSailBillowAttribute(geometry, origMat) {
     }
   }
 
-  // Group sail Y bands so each mast tier's top edge stays pinned cleanly (vPin = 0)
   for (let i = 0; i < count; i++) {
     const relY = (pos.getY(i) - minY) / dy;
-    if (relY < 0.28 || relY > 0.94) continue;
+    // Hull Lock: keep keels, lower hull planks, gun deck & cannons 100% rigid
+    if (relY <= deckCutoff) continue;
 
-    let isSail = false;
-    if (texPixels) {
+    const above = Math.min(1, (relY - deckCutoff) / (1.0 - deckCutoff));
+
+    // Smooth lateral sway & harmonic whip weight for rigging, ropes, shrouds & topmasts
+    rigArr[i] = Math.pow(above, 1.35);
+
+    // Luminance/color detection boosts actual cloth sails while keeping dark pirate sails moving too!
+    let clothBoost = 0.72;
+    if (texPixels && uv) {
       const u = ((uv.getX(i) % 1) + 1) % 1;
       const v = ((uv.getY(i) % 1) + 1) % 1;
       const px = Math.min(texW - 1, Math.floor(u * texW));
@@ -276,24 +288,22 @@ function addSailBillowAttribute(geometry, origMat) {
       const mx = Math.max(r, g, b);
       const mn = Math.min(r, g, b);
       const sat = (mx - mn) / Math.max(mx, 0.001);
-      // Cream/white/grey sailcloth OR bright crimson banner sails above deck
-      isSail = (lum > 0.36 && sat < 0.34) || (r > 0.42 && r > g * 1.45 && relY > 0.34);
-    } else {
-      isSail = relY > 0.34;
+      const isLightCloth = lum > 0.30 && sat < 0.38;
+      const isBannerSail = r > 0.36 && r > g * 1.35;
+      clothBoost = isLightCloth || isBannerSail ? 1.0 : 0.45;
     }
 
-    if (!isSail) continue;
+    // Pin horizontal yardarm/spar heights via sin(localNorm * yardarmFreq)
+    const yardarmBand = Math.abs(Math.sin(above * Math.PI * 3.0));
+    const sparPin = Math.pow(yardarmBand, 0.75);
+    // Softly ramp in above deck rail and taper gently at very tip of mainmast pennant
+    const vertEnv = Math.min(1, above / 0.14) * (relY > 0.94 ? Math.max(0.25, (1.0 - relY) / 0.06) : 1.0);
 
-    // 3 repeating vertical sail-tier bands: pin = 0 near top edge of each yardarm band
-    const tierPhase = ((relY - 0.28) / 0.66) * 3.0;
-    const withinTier = tierPhase - Math.floor(tierPhase);
-    // 0 at top edge (withinTier = 1 -> 0), swells smoothly across middle belly & lower foot
-    const fromTop = 1.0 - withinTier;
-    const belly = Math.sin(Math.min(1, fromTop) * Math.PI * 0.85);
-    pinArr[i] = Math.max(0, Math.min(1, belly));
+    sailArr[i] = Math.max(0, Math.min(1, clothBoost * sparPin * vertEnv));
   }
 
-  geometry.setAttribute('aSailPin', new THREE.BufferAttribute(pinArr, 1));
+  geometry.setAttribute('aSailPin', new THREE.BufferAttribute(sailArr, 1));
+  geometry.setAttribute('aRigWeight', new THREE.BufferAttribute(rigArr, 1));
 }
 
 /**
@@ -400,15 +410,26 @@ function createAAAShipMaterial(origMat, sailTheme, uWindTime, uShipSpeed, bowLoc
     mat.emissiveNode = color(0x2e0b08).mul(float(0.18).add(isSail.mul(0.12)));
   }
 
-  // ── Live Physics-Driven Wind-Billowing Sails (`positionNode`, pinned at top yardarms!) ──
+  // ── Live Spatial + Color Wind Physics (Sails Billow + Rigging/Ropes/Masts Sway!) ──
+  // Raw GLB length ≈ 1.0 (scaled 26–54x): 0.045..0.095 raw ≈ 1.6m–4.0m crisp cloth billowing!
   const pin = attribute('aSailPin', 'float');
-  const speedBoost = float(1.0).add(clamp(abs(uShipSpeed).div(float(14.0)), float(0.0), float(1.0)).mul(0.75));
-  const gust = sin(uWindTime.mul(1.85).add(positionLocal.z.mul(6.0))).mul(0.5).add(0.5);
-  const clothWave = sin(uWindTime.mul(5.2).add(positionLocal.y.mul(14.0)).add(positionLocal.x.mul(11.0))).mul(0.0085);
-  const luff = cos(uWindTime.mul(8.6).add(positionLocal.z.mul(24.0))).mul(0.004);
-  const forwardPush = float(0.011).add(gust.mul(0.016)).add(clothWave).add(luff).mul(speedBoost).mul(pin);
+  const rigW = attribute('aRigWeight', 'float');
+  const speedBoost = float(1.0).add(clamp(abs(uShipSpeed).div(float(14.0)), float(0.0), float(1.0)).mul(0.85));
+
+  // Heavy forward storm-wind gusts, rolling vertical cloth waves & trailing-edge luffing
+  const gust = sin(uWindTime.mul(1.75).add(positionLocal.z.mul(5.2))).mul(0.5).add(0.5);
+  const clothWave = sin(uWindTime.mul(4.8).add(positionLocal.y.mul(16.0)).add(positionLocal.x.mul(12.0))).mul(0.016);
+  const luffFlutter = cos(uWindTime.mul(9.2).add(positionLocal.z.mul(22.0)).sub(positionLocal.y.mul(10.0))).mul(0.009);
+  const forwardPush = float(0.028).add(gust.mul(0.036)).add(clothWave).add(luffFlutter).mul(speedBoost).mul(pin);
+
+  // Subtle realistic lateral sway & harmonic whip on upper masts, shrouds, ropes & pennants
+  const sideAxis = vec3(-bowLocalDir.z, 0.0, bowLocalDir.x);
+  const rigGust = sin(uWindTime.mul(1.45).add(positionLocal.y.mul(3.5))).mul(0.016)
+    .add(sin(uWindTime.mul(3.9).add(positionLocal.x.mul(14.0)).add(positionLocal.z.mul(11.0))).mul(0.0075));
+  const rigWhip = rigGust.mul(speedBoost).mul(rigW);
+
   const uBow = vec3(bowLocalDir.x, bowLocalDir.y, bowLocalDir.z);
-  mat.positionNode = positionLocal.add(uBow.mul(forwardPush));
+  mat.positionNode = positionLocal.add(uBow.mul(forwardPush)).add(sideAxis.mul(rigWhip));
 
   return mat;
 }
@@ -580,7 +601,7 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     }
 
     const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-    addSailBillowAttribute(geo, origMat);
+    addSpatialWindAttributes(geo, origMat);
     obj.geometry = geo;
 
     if (!primaryHull) primaryHull = obj;

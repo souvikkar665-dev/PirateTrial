@@ -129,12 +129,44 @@ function sampleIslandHeightLocal(isl, lx, lz) {
 }
 
 /**
- * Computes surface normal Y (slope cosine) via finite differences on the terrain.
+ * Exact mathematical height query matching EVERY displaced vertex of both the
+ * 5 main ridged mountain islands AND all 10 far-horizon mountains.
+ * Returns -999 if (worldX, worldZ) falls outside that island's terrain bounds.
  */
-function sampleIslandNormalY(isl, lx, lz) {
+function getIslandGroundHeight(island, worldX, worldZ) {
+  const lx = worldX - island.x;
+  const lz = worldZ - island.z;
+
+  if (island.isHorizonMountain) {
+    const r = island.radius;
+    const halfBound = r * 1.1;
+    if (Math.abs(lx) > halfBound || Math.abs(lz) > halfBound) return -999;
+    const nx = lx / r;
+    const nz = lz / r;
+    const d = Math.hypot(nx, nz);
+    if (d > 1.05) return -999;
+    const ridge = ridgedMF(nx * 2.3 + island.seed, nz * 2.3 - island.seed * 0.6, island.seed, 4);
+    const falloff = Math.pow(Math.max(0, 1 - d / 1.05), 0.72);
+    return -10 + island.height * falloff * (0.42 + ridge * 0.94);
+  }
+
+  const halfBound = island.radius * 1.3;
+  if (Math.abs(lx) > halfBound || Math.abs(lz) > halfBound) return -999;
+  return sampleIslandHeightLocal(island, lx, lz);
+}
+
+/**
+ * Exact terrain slope normal Y (cosine of slope angle) in world coordinates.
+ */
+function getIslandSlopeNormalY(island, worldX, worldZ) {
   const eps = 1.6;
-  const gx = (sampleIslandHeightLocal(isl, lx + eps, lz) - sampleIslandHeightLocal(isl, lx - eps, lz)) / (eps * 2);
-  const gz = (sampleIslandHeightLocal(isl, lx, lz + eps) - sampleIslandHeightLocal(isl, lx, lz - eps)) / (eps * 2);
+  const hL = getIslandGroundHeight(island, worldX - eps, worldZ);
+  const hR = getIslandGroundHeight(island, worldX + eps, worldZ);
+  const hD = getIslandGroundHeight(island, worldX, worldZ - eps);
+  const hU = getIslandGroundHeight(island, worldX, worldZ + eps);
+  if (hL < -900 || hR < -900 || hD < -900 || hU < -900) return 0;
+  const gx = (hR - hL) / (eps * 2);
+  const gz = (hU - hD) / (eps * 2);
   return 1.0 / Math.hypot(gx, 1.0, gz);
 }
 
@@ -148,7 +180,8 @@ function createRidgedIslandGeometry(isl) {
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
-    pos.setY(i, sampleIslandHeightLocal(isl, pos.getX(i), pos.getZ(i)));
+    const h = getIslandGroundHeight(isl, isl.x + pos.getX(i), isl.z + pos.getZ(i));
+    pos.setY(i, h < -900 ? -5.5 : h);
   }
   geo.computeVertexNormals();
   return geo;
@@ -156,60 +189,50 @@ function createRidgedIslandGeometry(isl) {
 
 /**
  * Builds towering jagged distant mountain-island silhouettes along the far
- * horizon (800–1,350 units out) veiled in atmospheric storm haze.
+ * horizon (750–1,350 units out) using the EXACT SAME 5-layer height-and-slope
+ * PBR triplanar terrain shader and unrotated world coordinates so every placed
+ * cliff, boulder, tree, and fern aligns to the millimeter with getIslandGroundHeight!
  */
-function createHorizonMountainRanges(scene) {
-  const rand = mulberry32(77312);
+function createHorizonMountainRanges(scene, terrainMat) {
   const rangeGroup = new THREE.Group();
   rangeGroup.name = 'HorizonMountainSilhouettes';
 
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0x101822,
-    roughness: 0.72,
-    metalness: 0.04,
-    envMapIntensity: 0.35,
-  });
-
   const peaks = [
-    { ang: -2.65, dist: 920, r: 175, h: 175, seed: 2.1 },
-    { ang: -2.05, dist: 1120, r: 220, h: 205, seed: 5.4 },
-    { ang: -1.45, dist: 980, r: 195, h: 185, seed: 8.7 },
+    { ang: -2.65, dist: 790, r: 175, h: 175, seed: 2.1 },
+    { ang: -2.05, dist: 1080, r: 220, h: 205, seed: 5.4 },
+    { ang: -1.45, dist: 910, r: 195, h: 185, seed: 8.7 },
     { ang: -0.78, dist: 1160, r: 235, h: 225, seed: 12.2 },
-    { ang: -0.18, dist: 910, r: 165, h: 160, seed: 15.9 },
-    { ang: 0.48, dist: 1060, r: 205, h: 195, seed: 19.3 },
-    { ang: 1.18, dist: 950, r: 185, h: 180, seed: 23.6 },
+    { ang: -0.18, dist: 840, r: 165, h: 160, seed: 15.9 },
+    { ang: 0.48, dist: 1040, r: 205, h: 195, seed: 19.3 },
+    { ang: 1.18, dist: 920, r: 185, h: 180, seed: 23.6 },
     { ang: 1.92, dist: 1220, r: 245, h: 235, seed: 27.8 },
-    { ang: 2.55, dist: 990, r: 195, h: 185, seed: 31.4 },
+    { ang: 2.55, dist: 980, r: 195, h: 185, seed: 31.4 },
     { ang: 3.02, dist: 1320, r: 260, h: 245, seed: 35.1 },
   ];
 
+  const mountainInfos = [];
   for (const p of peaks) {
-    const geo = new THREE.PlaneGeometry(p.r * 2.2, p.r * 2.2, 48, 48);
+    const mx = Math.cos(p.ang) * p.dist;
+    const mz = Math.sin(p.ang) * p.dist;
+    const islDesc = { x: mx, z: mz, radius: p.r, height: p.h, seed: p.seed, isHorizonMountain: true };
+
+    const geo = new THREE.PlaneGeometry(p.r * 2.2, p.r * 2.2, 64, 64);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
-      const lx = pos.getX(i);
-      const lz = pos.getZ(i);
-      const nx = lx / p.r;
-      const nz = lz / p.r;
-      const d = Math.hypot(nx, nz);
-      if (d > 1.05) {
-        pos.setY(i, -12);
-        continue;
-      }
-      const r = ridgedMF(nx * 2.3 + p.seed, nz * 2.3 - p.seed * 0.6, p.seed, 4);
-      const falloff = Math.pow(Math.max(0, 1 - d / 1.05), 0.72);
-      pos.setY(i, -10 + p.h * falloff * (0.42 + r * 0.94));
+      const h = getIslandGroundHeight(islDesc, mx + pos.getX(i), mz + pos.getZ(i));
+      pos.setY(i, h < -900 ? -12 : h);
     }
     geo.computeVertexNormals();
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(Math.cos(p.ang) * p.dist, 0, Math.sin(p.ang) * p.dist);
-    m.rotation.y = rand() * Math.PI * 2;
+    const m = new THREE.Mesh(geo, terrainMat);
+    m.position.set(mx, 0, mz);
     rangeGroup.add(m);
+
+    mountainInfos.push(islDesc);
   }
 
   scene.add(rangeGroup);
-  return rangeGroup;
+  return mountainInfos;
 }
 
 /**
@@ -847,78 +870,104 @@ export async function createWorld(scene, gameState, hooks = {}) {
     rockColliders.push({ x: isl.x, z: isl.z, r: isl.collisionRadius * 0.84, isl });
   }
 
-  // Towering jagged horizon mountain silhouettes (800–1,350 units)
-  createHorizonMountainRanges(scene);
+  // Towering jagged horizon mountain silhouettes (750–1,350 units) with SAME 5-layer PBR shader!
+  const horizonMountains = createHorizonMountainRanges(scene, terrainMat);
 
-  // ── Massive Overlapping 3D Cliffs & Boulders (2.4x to 5.0x scale!) ──
+  // ── Massive Overlapping 3D Cliffs & Boulders on ALL 5 Islands + Far Horizon Mountains ──
   const rand = mulberry32(90210);
   const dummy = new THREE.Object3D();
+
+  // Helper returning exact local bounding height so rocks sink cleanly by 25% of their height
+  const getGeoHeight = (g) => {
+    if (!g) return 1.0;
+    if (!g.boundingBox) g.computeBoundingBox();
+    return Math.max(0.1, g.boundingBox.max.y - g.boundingBox.min.y);
+  };
+  const cliffBaseH = getGeoHeight(cliffGeo);
+  const boulderBaseH = getGeoHeight(boulderGeo);
+  const mossRockBaseHs = mossRockGeos.map(getGeoHeight);
 
   const cliffTransforms = [];
   const boulderTransforms = [];
   const mossRockBuckets = mossRockGeos.map(() => []);
 
   for (const isl of islands) {
-    const cliffCount = isl.isHarbor ? 9 : 6;
-    for (let i = 0; i < cliffCount; i++) {
+    const cliffTarget = isl.isHarbor ? 9 : 8;
+    for (let attempt = 0, placed = 0; attempt < cliffTarget * 6 && placed < cliffTarget; attempt++) {
       let ang;
       if (isl.isHarbor) {
-        ang = Math.PI * 0.72 + (i / Math.max(1, cliffCount - 1)) * Math.PI * 1.56;
+        ang = Math.PI * 0.72 + ((placed + (rand() - 0.5) * 0.35) / Math.max(1, cliffTarget - 1)) * Math.PI * 1.56;
       } else {
-        ang = (i / cliffCount) * Math.PI * 2 + (rand() - 0.5) * 0.42;
+        ang = (placed / cliffTarget) * Math.PI * 2 + (rand() - 0.5) * 0.55;
       }
-      const dist = isl.radius * (0.50 + rand() * 0.30);
-      const lx = Math.cos(ang) * dist;
-      const lz = Math.sin(ang) * dist;
-      const gy = Math.max(-3.0, sampleIslandHeightLocal(isl, lx, lz) - 3.5);
-      // Massive 2.4x–5.0x photogrammetry cliffs forming the real coastline & ridges
-      const sx = 2.4 + rand() * 2.4;
-      const sy = 2.4 + rand() * 2.6;
-      const sz = 2.4 + rand() * 2.2;
+      const dist = isl.radius * (0.42 + rand() * 0.34);
+      const wx = isl.x + Math.cos(ang) * dist;
+      const wz = isl.z + Math.sin(ang) * dist;
+      const groundY = getIslandGroundHeight(isl, wx, wz);
+      if (groundY < -1.5) continue;
+
+      const sx = 2.4 + rand() * 2.2;
+      const sy = 2.4 + rand() * 2.4;
+      const sz = 2.4 + rand() * 2.0;
+      const rockHeight = cliffBaseH * sy;
+      // Sink rock base deeply (-25% height) below surface/waterline — zero air gaps!
+      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.25;
 
       cliffTransforms.push({
-        x: isl.x + lx, y: gy, z: isl.z + lz,
-        rx: (rand() - 0.5) * 0.16,
+        x: wx, y: seatedY, z: wz,
+        rx: (rand() - 0.5) * 0.14,
         ry: ang + Math.PI * 0.5 + (rand() - 0.5) * 0.85,
-        rz: (rand() - 0.5) * 0.16,
+        rz: (rand() - 0.5) * 0.14,
         sx, sy, sz,
       });
-
-      rockColliders.push({ x: isl.x + lx, z: isl.z + lz, r: 9.0 + sx * 3.6, isl });
+      rockColliders.push({ x: wx, z: wz, r: 9.0 + sx * 3.4, isl });
+      placed++;
     }
 
-    const boulderCount = isl.isHarbor ? 12 : 8;
-    for (let i = 0; i < boulderCount; i++) {
+    const boulderTarget = isl.isHarbor ? 12 : 10;
+    for (let attempt = 0, placed = 0; attempt < boulderTarget * 6 && placed < boulderTarget; attempt++) {
       let ang = rand() * Math.PI * 2;
       if (isl.isHarbor && Math.sin(ang) > 0.50 && Math.abs(Math.cos(ang)) < 0.54) ang += Math.PI;
-      const dist = isl.radius * (0.76 + rand() * 0.24);
-      const lx = Math.cos(ang) * dist;
-      const lz = Math.sin(ang) * dist;
-      const gy = Math.max(-2.0, sampleIslandHeightLocal(isl, lx, lz) - 1.6);
-      const s = 2.8 + rand() * 2.4;
+      const dist = isl.radius * (0.62 + rand() * 0.30);
+      const wx = isl.x + Math.cos(ang) * dist;
+      const wz = isl.z + Math.sin(ang) * dist;
+      const groundY = getIslandGroundHeight(isl, wx, wz);
+      if (groundY < -1.5) continue;
+
+      const s = 2.6 + rand() * 2.2;
+      const rockHeight = boulderBaseH * s;
+      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.25;
 
       boulderTransforms.push({
-        x: isl.x + lx, y: gy, z: isl.z + lz,
-        rx: (rand() - 0.5) * 0.28, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.28, s,
+        x: wx, y: seatedY, z: wz,
+        rx: (rand() - 0.5) * 0.22, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.22, s,
       });
-
-      if (dist > isl.radius * 0.72) {
-        rockColliders.push({ x: isl.x + lx, z: isl.z + lz, r: 3.4 + s * 1.25, isl });
+      if (dist > isl.radius * 0.68) {
+        rockColliders.push({ x: wx, z: wz, r: 3.4 + s * 1.2, isl });
       }
+      placed++;
     }
 
-    const mossRockCount = isl.isHarbor ? 28 : 16;
-    for (let i = 0; i < mossRockCount; i++) {
+    const mossRockTarget = isl.isHarbor ? 28 : 20;
+    for (let attempt = 0, placed = 0; attempt < mossRockTarget * 6 && placed < mossRockTarget; attempt++) {
       let ang = rand() * Math.PI * 2;
       if (isl.isHarbor && Math.sin(ang) > 0.52 && Math.abs(Math.cos(ang)) < 0.50) ang += Math.PI;
-      const dist = isl.radius * (0.76 + rand() * 0.28);
-      const lx = Math.cos(ang) * dist;
-      const lz = Math.sin(ang) * dist;
-      mossRockBuckets[i % mossRockBuckets.length].push({
-        x: isl.x + lx, y: -1.0 + rand() * 2.0, z: isl.z + lz,
-        rx: (rand() - 0.5) * 0.25, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.25,
-        s: 2.4 + rand() * 2.6,
+      const dist = isl.radius * (0.62 + rand() * 0.32);
+      const wx = isl.x + Math.cos(ang) * dist;
+      const wz = isl.z + Math.sin(ang) * dist;
+      const groundY = getIslandGroundHeight(isl, wx, wz);
+      if (groundY < -1.5) continue;
+
+      const bIdx = placed % mossRockGeos.length;
+      const s = 2.2 + rand() * 2.4;
+      const rockHeight = mossRockBaseHs[bIdx] * s;
+      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.25;
+
+      mossRockBuckets[bIdx].push({
+        x: wx, y: seatedY, z: wz,
+        rx: (rand() - 0.5) * 0.20, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.20, s,
       });
+      placed++;
     }
 
     const mistCount = isl.isHarbor ? 6 : 4;
@@ -936,6 +985,45 @@ export async function createWorld(scene, gameState, hooks = {}) {
       sp.renderOrder = 3;
       worldGroup.add(sp);
       surfMistSprites.push({ sp, baseY: sp.position.y, baseSize: sz, phase: rand() * 6.28 });
+    }
+  }
+
+  // Far-horizon mountain cliffs & boulders strictly seated via getIslandGroundHeight!
+  for (const hm of horizonMountains) {
+    for (let attempt = 0, placed = 0; attempt < 24 && placed < 3; attempt++) {
+      const ang = rand() * Math.PI * 2;
+      const dist = hm.radius * (0.35 + rand() * 0.42);
+      const wx = hm.x + Math.cos(ang) * dist;
+      const wz = hm.z + Math.sin(ang) * dist;
+      const groundY = getIslandGroundHeight(hm, wx, wz);
+      if (groundY < -1.5) continue;
+
+      const sx = 5.5 + rand() * 3.5;
+      const sy = 6.5 + rand() * 4.5;
+      const sz = 5.5 + rand() * 3.0;
+      const seatedY = Math.max(groundY, -0.4) - cliffBaseH * sy * 0.25;
+      cliffTransforms.push({
+        x: wx, y: seatedY, z: wz,
+        rx: (rand() - 0.5) * 0.14, ry: ang + Math.PI * 0.5, rz: (rand() - 0.5) * 0.14,
+        sx, sy, sz,
+      });
+      placed++;
+    }
+    for (let attempt = 0, placed = 0; attempt < 24 && placed < 3; attempt++) {
+      const ang = rand() * Math.PI * 2;
+      const dist = hm.radius * (0.55 + rand() * 0.36);
+      const wx = hm.x + Math.cos(ang) * dist;
+      const wz = hm.z + Math.sin(ang) * dist;
+      const groundY = getIslandGroundHeight(hm, wx, wz);
+      if (groundY < -1.5) continue;
+
+      const s = 7.5 + rand() * 5.5;
+      const seatedY = Math.max(groundY, -0.4) - boulderBaseH * s * 0.25;
+      boulderTransforms.push({
+        x: wx, y: seatedY, z: wz,
+        rx: (rand() - 0.5) * 0.20, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.20, s,
+      });
+      placed++;
     }
   }
 
@@ -1001,21 +1089,23 @@ export async function createWorld(scene, gameState, hooks = {}) {
       clusters.push([Math.cos(ca) * cd, Math.sin(ca) * cd]);
     }
 
-    // 1. Full-scale jungle trees (2.4x–3.8x!)
+    // 1. Full-scale jungle trees (2.4x–3.8x!) — strict dry-land & slope guards
     const targetTrees = isl.isHarbor ? 24 : 13;
     let placedTrees = 0;
-    for (let attempt = 0; attempt < 260 && placedTrees < targetTrees; attempt++) {
+    for (let attempt = 0; attempt < 320 && placedTrees < targetTrees; attempt++) {
       const cl = clusters[attempt % clusters.length];
       const lx = cl[0] + (rand() - 0.5) * isl.radius * 0.48;
       const lz = cl[1] + (rand() - 0.5) * isl.radius * 0.48;
       if (isl.isHarbor && lz > isl.radius * 0.10 && Math.abs(lx) < isl.radius * 0.48) continue;
 
-      const y = sampleIslandHeightLocal(isl, lx, lz);
-      if (y < 4.2 || y > isl.height * 0.90) continue;
-      if (sampleIslandNormalY(isl, lx, lz) < 0.70) continue;
+      const wx = isl.x + lx;
+      const wz = isl.z + lz;
+      const groundY = getIslandGroundHeight(isl, wx, wz);
+      if (groundY < 1.1 || groundY > isl.height * 0.90) continue;
+      if (getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
 
-      const s = 2.4 + rand() * 1.4; // 2.4x to 3.8x full-scale canopy!
-      const entry = { x: isl.x + lx, y: y - 0.45, z: isl.z + lz, ry: rand() * Math.PI * 2, s };
+      const s = 2.4 + rand() * 1.4;
+      const entry = { x: wx, y: groundY - 0.18, z: wz, ry: rand() * Math.PI * 2, s };
       const pick = placedTrees % 3;
       const parts = pick === 0 ? jacarandaParts : pick === 1 ? islandTreeParts : firParts;
       if (pick === 0) treeGroups.jacaranda.push(entry);
@@ -1031,43 +1121,46 @@ export async function createWorld(scene, gameState, hooks = {}) {
       placedTrees++;
     }
 
-    // 2. Tropical fern clusters (fern_02), wild grass tufts (grass_medium_01), moss patches (moss_01)
+    // 2. Tropical fern clusters (fern_02), wild grass tufts, moss patches — strict dry-land & slope guards
     const fernTarget = isl.isHarbor ? 44 : 20;
-    for (let a = 0, p = 0; a < fernTarget * 4 && p < fernTarget; a++) {
+    for (let a = 0, p = 0; a < fernTarget * 8 && p < fernTarget; a++) {
       const lx = (rand() - 0.5) * isl.radius * 1.55;
       const lz = (rand() - 0.5) * isl.radius * 1.55;
       if (isl.isHarbor && lz > isl.radius * 0.08 && Math.abs(lx) < isl.radius * 0.50) continue;
-      const y = sampleIslandHeightLocal(isl, lx, lz);
-      if (y < 3.0 || sampleIslandNormalY(isl, lx, lz) < 0.68) continue;
+      const wx = isl.x + lx, wz = isl.z + lz;
+      const groundY = getIslandGroundHeight(isl, wx, wz);
+      if (groundY < 1.1 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
       fernBuckets[p % fernBuckets.length].push({
-        x: isl.x + lx, y: y - 0.12, z: isl.z + lz,
+        x: wx, y: groundY - 0.18, z: wz,
         ry: rand() * Math.PI * 2, s: 2.6 + rand() * 2.4,
       });
       p++;
     }
 
     const grassTarget = isl.isHarbor ? 60 : 28;
-    for (let a = 0, p = 0; a < grassTarget * 4 && p < grassTarget; a++) {
+    for (let a = 0, p = 0; a < grassTarget * 8 && p < grassTarget; a++) {
       const lx = (rand() - 0.5) * isl.radius * 1.55;
       const lz = (rand() - 0.5) * isl.radius * 1.55;
       if (isl.isHarbor && lz > isl.radius * 0.08 && Math.abs(lx) < isl.radius * 0.50) continue;
-      const y = sampleIslandHeightLocal(isl, lx, lz);
-      if (y < 3.2 || sampleIslandNormalY(isl, lx, lz) < 0.72) continue;
+      const wx = isl.x + lx, wz = isl.z + lz;
+      const groundY = getIslandGroundHeight(isl, wx, wz);
+      if (groundY < 1.1 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
       grassBuckets[p % grassBuckets.length].push({
-        x: isl.x + lx, y: y - 0.08, z: isl.z + lz,
+        x: wx, y: groundY - 0.18, z: wz,
         ry: rand() * Math.PI * 2, s: 3.0 + rand() * 2.6,
       });
       p++;
     }
 
     const mossTarget = isl.isHarbor ? 40 : 22;
-    for (let a = 0, p = 0; a < mossTarget * 4 && p < mossTarget; a++) {
+    for (let a = 0, p = 0; a < mossTarget * 8 && p < mossTarget; a++) {
       const lx = (rand() - 0.5) * isl.radius * 1.65;
       const lz = (rand() - 0.5) * isl.radius * 1.65;
-      const y = sampleIslandHeightLocal(isl, lx, lz);
-      if (y < 1.8 || y > 18) continue;
+      const wx = isl.x + lx, wz = isl.z + lz;
+      const groundY = getIslandGroundHeight(isl, wx, wz);
+      if (groundY < 1.1 || groundY > 18 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
       mossPatchBuckets[p % mossPatchBuckets.length].push({
-        x: isl.x + lx, y: y + 0.04, z: isl.z + lz,
+        x: wx, y: groundY - 0.18, z: wz,
         ry: rand() * Math.PI * 2, s: 4.5 + rand() * 4.5,
       });
       p++;
@@ -1075,17 +1168,47 @@ export async function createWorld(scene, gameState, hooks = {}) {
 
     // 3. Fallen storm branches / logs (dry_branches_medium_01)
     const logTarget = isl.isHarbor ? 6 : 3;
-    for (let a = 0, p = 0; a < logTarget * 5 && p < logTarget; a++) {
+    for (let a = 0, p = 0; a < logTarget * 8 && p < logTarget; a++) {
       const lx = (rand() - 0.5) * isl.radius * 1.3;
       const lz = (rand() - 0.5) * isl.radius * 1.3;
-      const y = sampleIslandHeightLocal(isl, lx, lz);
-      if (y < 2.2 || sampleIslandNormalY(isl, lx, lz) < 0.72) continue;
+      const wx = isl.x + lx, wz = isl.z + lz;
+      const groundY = getIslandGroundHeight(isl, wx, wz);
+      if (groundY < 1.1 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
       branchBuckets[p % branchBuckets.length].push({
-        x: isl.x + lx, y: y - 0.06, z: isl.z + lz,
-        rx: (rand() - 0.5) * 0.25, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.25,
+        x: wx, y: groundY - 0.18, z: wz,
+        rx: (rand() - 0.5) * 0.20, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.20,
         s: 3.2 + rand() * 2.2,
       });
       p++;
+    }
+  }
+
+  // Far-horizon mountain foliage strictly grounded via getIslandGroundHeight & slope guard!
+  for (const hm of horizonMountains) {
+    for (let attempt = 0, placed = 0; attempt < 60 && placed < 6; attempt++) {
+      const ang = rand() * Math.PI * 2;
+      const d = hm.radius * (0.14 + rand() * 0.44);
+      const wx = hm.x + Math.cos(ang) * d;
+      const wz = hm.z + Math.sin(ang) * d;
+      const groundY = getIslandGroundHeight(hm, wx, wz);
+      if (groundY < 1.1 || getIslandSlopeNormalY(hm, wx, wz) < 0.65) continue;
+      const entry = { x: wx, y: groundY - 0.18, z: wz, ry: rand() * Math.PI * 2, s: 5.5 + rand() * 3.0 };
+      const pick = placed % 3;
+      if (pick === 0) treeGroups.jacaranda.push(entry);
+      else if (pick === 1) treeGroups.island.push(entry);
+      else treeGroups.fir.push(entry);
+      placed++;
+    }
+    for (let attempt = 0, placed = 0; attempt < 40 && placed < 4; attempt++) {
+      const ang = rand() * Math.PI * 2;
+      const d = hm.radius * (0.18 + rand() * 0.44);
+      const wx = hm.x + Math.cos(ang) * d;
+      const wz = hm.z + Math.sin(ang) * d;
+      const groundY = getIslandGroundHeight(hm, wx, wz);
+      if (groundY < 1.1 || getIslandSlopeNormalY(hm, wx, wz) < 0.65) continue;
+      fernBuckets[placed % fernBuckets.length].push({ x: wx, y: groundY - 0.18, z: wz, ry: rand() * Math.PI * 2, s: 7.0 + rand() * 4.0 });
+      grassBuckets[placed % grassBuckets.length].push({ x: wx, y: groundY - 0.18, z: wz, ry: rand() * Math.PI * 2, s: 7.5 + rand() * 4.5 });
+      placed++;
     }
   }
 
@@ -1135,15 +1258,18 @@ export async function createWorld(scene, gameState, hooks = {}) {
   addInstancedGroup(mossPatchGeos, mossPatchBuckets, mossMat);
   addInstancedGroup(branchGeos, branchBuckets, branchMat);
 
-  // ── Main Harbor Wooden Pier (modular_wooden_pier_2k.gltf) + Props ──
+  // ── Main Harbor Wooden Pier (modular_wooden_pier_2k.gltf) + Seabed Pilings & Grounded Props ──
   const harborGroup = new THREE.Group();
   harborGroup.name = 'SafeZoneHarborPier';
   harborGroup.position.set(HARBOR_DOCK_POS.x, 0, HARBOR_DOCK_POS.z - 36);
   worldGroup.add(harborGroup);
 
   const pierScale = 2.35;
-  const pierDeckY = 2.61 * pierScale - 3.0;
+  const pierYOffset = -3.0;
+  // Exact top deck height from modular_wooden_pier_2k.gltf planks (max.y = 2.67)
+  const pierDeckY = 2.67 * pierScale + pierYOffset; // ≈ 3.27m
   const keepPierSections = new Set([
+    'modular_wooden_pier_poles',
     'modular_wooden_pier_section_01',
     'modular_wooden_pier_section_02',
     'modular_wooden_pier_section_03',
@@ -1167,25 +1293,56 @@ export async function createWorld(scene, gameState, hooks = {}) {
   };
   const mainPier = makePierClone();
   mainPier.rotation.y = Math.PI;
-  mainPier.position.set(0, -3.0, 2.0);
+  mainPier.position.set(0, pierYOffset, 2.0);
   harborGroup.add(mainPier);
 
   const pierEnd = makePierClone();
   pierEnd.rotation.y = Math.PI;
-  pierEnd.position.set(0, -3.0, -22.0);
+  pierEnd.position.set(0, pierYOffset, -22.0);
   harborGroup.add(pierEnd);
+
+  // Solid wet-timber seabed support pilings extending from y = -3.5 up into pier deck (zero floating sections!)
+  const pilingHeight = pierDeckY + 0.05 - (-3.5);
+  const pilingGeo = new THREE.CylinderGeometry(0.28, 0.32, pilingHeight, 8);
+  const pilingMat = new THREE.MeshStandardMaterial({ color: 0x3b3128, roughness: 0.32, metalness: 0.06, envMapIntensity: 1.35 });
+  const pilingZStops = [-20, -14, -8, -2, 4, 10, 16, 22, 28];
+  const pilingInst = new THREE.InstancedMesh(pilingGeo, pilingMat, pilingZStops.length * 2);
+  pilingInst.receiveShadow = true;
+  let pi = 0;
+  for (const pz of pilingZStops) {
+    for (const px of [-2.45, 2.45]) {
+      dummy.position.set(px, -3.5 + pilingHeight * 0.5, pz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      pilingInst.setMatrixAt(pi++, dummy.matrix);
+    }
+  }
+  pilingInst.instanceMatrix.needsUpdate = true;
+  harborGroup.add(pilingInst);
+
+  // Helper seating ANY prop's exact Box3 bottom directly flush onto targetY (pierDeckY)
+  const seatOnDeck = (obj, x, z, targetY = pierDeckY, rotY = 0) => {
+    obj.position.set(x, 0, z);
+    obj.rotation.y = rotY;
+    obj.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(obj);
+    obj.position.y += targetY - box.min.y;
+    harborGroup.add(obj);
+  };
 
   const beaconGlowMat = new THREE.MeshStandardNodeMaterial({
     color: 0xffaa44,
     emissive: new THREE.Color(3.2, 1.55, 0.42),
     roughness: 0.2,
   });
-  for (const pos of [
-    new THREE.Vector3(-4.2, pierDeckY + 0.65, 22.0),
-    new THREE.Vector3(4.2, pierDeckY + 0.65, 22.0),
-    new THREE.Vector3(-4.2, pierDeckY + 0.65, 10.0),
-    new THREE.Vector3(4.2, pierDeckY + 0.65, 10.0),
-    new THREE.Vector3(0.0, pierDeckY + 7.2, 18.0),
+
+  // Grounded harbor lanterns sitting strictly on pier deck (|x| <= 2.15) — NEVER hanging outside over water!
+  for (const [lx, lz] of [
+    [-2.05, 25.0],
+    [2.05, 25.0],
+    [-2.05, 11.5],
+    [2.05, 11.5],
   ]) {
     const lClone = lanternGltf.scene.clone(true);
     lClone.traverse((o) => {
@@ -1194,13 +1351,30 @@ export async function createWorld(scene, gameState, hooks = {}) {
         else o.material = preserveWetWoodMaterial(o.material, 0xb58f48, 0.85);
       }
     });
-    lClone.scale.setScalar(4.8);
-    lClone.position.copy(pos);
-    harborGroup.add(lClone);
+    lClone.scale.setScalar(4.4);
+    seatOnDeck(lClone, lx, lz, pierDeckY - 0.02, 0);
   }
+
+  // Harbor Beacon Lantern + Orb mounted directly on top of section_05 wooden arch crossbeam
+  const archZ = 2.0 + 5.76 * pierScale;
+  const archTopY = 6.30 * pierScale + pierYOffset;
+  const archLantern = lanternGltf.scene.clone(true);
+  archLantern.traverse((o) => {
+    if (o.isMesh) {
+      if ((o.name || '').toLowerCase().includes('glass')) o.material = beaconGlowMat;
+      else o.material = preserveWetWoodMaterial(o.material, 0xb58f48, 0.85);
+    }
+  });
+  archLantern.scale.setScalar(5.2);
+  seatOnDeck(archLantern, 0, archZ, archTopY - 0.15, 0);
+
+  const beaconOrb = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 12), beaconGlowMat);
+  beaconOrb.position.set(0, archTopY + 1.05, archZ);
+  harborGroup.add(beaconOrb);
+
   const harborLights = [
-    new THREE.Vector3(0, pierDeckY + 6.8, 22.0),
-    new THREE.Vector3(0, pierDeckY + 2.4, 12.0),
+    new THREE.Vector3(0, archTopY + 0.8, archZ),
+    new THREE.Vector3(0, pierDeckY + 1.8, 22.0),
   ].map((p, idx) => {
     const pl = new THREE.PointLight(0xff9b38, idx === 0 ? 34 : 24, 58, 1.8);
     pl.position.copy(p);
@@ -1208,22 +1382,17 @@ export async function createWorld(scene, gameState, hooks = {}) {
     return pl;
   });
 
-  const beaconOrb = new THREE.Mesh(new THREE.SphereGeometry(1.1, 12, 12), beaconGlowMat);
-  beaconOrb.position.set(0, 14.5, 22.0);
-  harborGroup.add(beaconOrb);
-
+  // Coastal defense cannons firmly seated inside pier deck bounds (|x| <= 1.85)
   for (const [cx, cz, ry] of [
-    [-3.1, 18.5, -Math.PI * 0.18],
-    [3.1, 18.5, Math.PI * 0.18],
+    [-1.7, 21.0, -Math.PI * 0.14],
+    [1.7, 21.0, Math.PI * 0.14],
   ]) {
     const cClone = cannonGltf.scene.clone(true);
     cClone.traverse((o) => {
       if (o.isMesh) o.material = preserveWetWoodMaterial(o.material, 0x90969c, 0.65);
     });
-    cClone.scale.setScalar(1.85);
-    cClone.position.set(cx, pierDeckY + 0.05, cz);
-    cClone.rotation.y = ry;
-    harborGroup.add(cClone);
+    cClone.scale.setScalar(1.65);
+    seatOnDeck(cClone, cx, cz, pierDeckY - 0.02, ry);
   }
 
   const cratePrototype = crateGltf.scene;
@@ -1239,26 +1408,21 @@ export async function createWorld(scene, gameState, hooks = {}) {
     if (o.isMesh) o.material = preserveWetWoodMaterial(o.material, 0x9b8269, 0.18);
   });
 
-  for (const [px, pz, ry] of [[-2.4, 7.2, 0.3], [-2.2, 8.8, -0.2], [2.6, 5.5, 0.8]]) {
+  // Crates, barrels & wooden buckets seated strictly on top of pier deck planks (|x| <= 2.0)
+  for (const [px, pz, ry] of [[-1.65, 7.2, 0.3], [-1.55, 9.0, -0.2], [1.75, 5.5, 0.8]]) {
     const cr = cratePrototype.clone(true);
-    cr.scale.setScalar(2.4);
-    cr.position.set(px, pierDeckY, pz);
-    cr.rotation.y = ry;
-    harborGroup.add(cr);
+    cr.scale.setScalar(2.3);
+    seatOnDeck(cr, px, pz, pierDeckY - 0.02, ry);
   }
-  for (const [px, pz] of [[2.5, 13.0], [3.6, 13.8], [-2.9, 12.2]]) {
+  for (const [px, pz] of [[1.65, 13.0], [1.85, 14.6], [-1.85, 13.4]]) {
     const br = barrelPrototype.clone(true);
-    br.scale.setScalar(1.85);
-    br.position.set(px, pierDeckY, pz);
-    harborGroup.add(br);
+    br.scale.setScalar(1.75);
+    seatOnDeck(br, px, pz, pierDeckY - 0.02, 0);
   }
-  // Wooden buckets alongside dock barrels & crates
-  for (const [px, pz, ry] of [[1.9, 14.2, 0.4], [-3.2, 13.4, -0.7], [3.1, 6.9, 1.2]]) {
+  for (const [px, pz, ry] of [[1.25, 15.2, 0.4], [-1.65, 15.0, -0.7], [1.8, 7.1, 1.2]]) {
     const bk = bucketPrototype.clone(true);
-    bk.scale.setScalar(2.2);
-    bk.position.set(px, pierDeckY, pz);
-    bk.rotation.y = ry;
-    harborGroup.add(bk);
+    bk.scale.setScalar(2.1);
+    seatOnDeck(bk, px, pz, pierDeckY - 0.02, ry);
   }
 
   // ── Golden Safe-Zone Mooring Ring (radius 48) ──
@@ -1344,9 +1508,16 @@ export async function createWorld(scene, gameState, hooks = {}) {
     powderBarrels.push({ mesh, x, z, phase: Math.random() * 6.28, isTutorial, alive: true, respawnTimer: 0 });
   }
 
-  const isClearOfIslands = (x, z, pad = 20) => {
+  // Strictly keep ALL floating sea crates & explosive barrels outside every island radius + 25!
+  const isClearOfIslands = (x, z, pad = 25) => {
+    for (const isl of islands) {
+      if (Math.hypot(x - isl.x, z - isl.z) < isl.radius + pad) return false;
+    }
+    for (const hm of horizonMountains) {
+      if (Math.hypot(x - hm.x, z - hm.z) < hm.radius + pad) return false;
+    }
     for (const rc of rockColliders) {
-      if (Math.hypot(x - rc.x, z - rc.z) < rc.r + pad) return false;
+      if (Math.hypot(x - rc.x, z - rc.z) < rc.r + 14) return false;
     }
     if (Math.hypot(x - HARBOR_DOCK_POS.x, z - HARBOR_DOCK_POS.z) < HARBOR_SAFE_RADIUS + 8) return false;
     return true;
@@ -1354,12 +1525,12 @@ export async function createWorld(scene, gameState, hooks = {}) {
 
   for (let i = 0; i < 25; i++) {
     let x = 0, z = 0;
-    for (let tries = 0; tries < 50; tries++) {
+    for (let tries = 0; tries < 60; tries++) {
       const ang = rand() * Math.PI * 2;
       const d = 80 + rand() * 540;
       x = Math.cos(ang) * d;
       z = Math.sin(ang) * d - 80;
-      if (isClearOfIslands(x, z, 22)) break;
+      if (isClearOfIslands(x, z, 25)) break;
     }
     spawnSupplyCrateAt(x, z);
   }
@@ -1370,12 +1541,12 @@ export async function createWorld(scene, gameState, hooks = {}) {
 
   for (let i = 0; i < 22; i++) {
     let x = 0, z = 0;
-    for (let tries = 0; tries < 50; tries++) {
+    for (let tries = 0; tries < 60; tries++) {
       const ang = rand() * Math.PI * 2;
       const d = 85 + rand() * 560;
       x = Math.cos(ang) * d;
       z = Math.sin(ang) * d - 80;
-      if (isClearOfIslands(x, z, 22)) break;
+      if (isClearOfIslands(x, z, 25)) break;
     }
     spawnPowderBarrelAt(x, z, false);
   }
@@ -1555,7 +1726,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
         const c = supplyCrates[i];
         if (c.collected) continue;
         const wy = getWaveHeightAt(c.x, c.z, elapsedTime);
-        c.mesh.position.y = wy + 0.15;
+        c.mesh.position.y = wy - 0.12;
         c.mesh.rotation.y += dt * 0.25;
         c.mesh.rotation.z = Math.sin(elapsedTime * 1.8 + c.phase) * 0.18;
 
@@ -1579,7 +1750,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
           continue;
         }
         const wy = getWaveHeightAt(b.x, b.z, elapsedTime);
-        b.mesh.position.y = wy + 0.05;
+        b.mesh.position.y = wy - 0.12;
         b.mesh.rotation.y += dt * 0.32;
         b.mesh.rotation.x = Math.cos(elapsedTime * 2.1 + b.phase) * 0.16;
       }
