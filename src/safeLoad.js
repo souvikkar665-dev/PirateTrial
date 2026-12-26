@@ -88,64 +88,11 @@ export function createFallbackSkyTexture() {
 }
 
 /**
- * Lightweight procedural { scene } fallback mimicking GLTFLoader output when a
- * secondary rock, foliage, pier, or harbor prop fails to load.
+ * Returns null so callers skip spawning missing secondary island rocks/foliage/props
+ * instead of ever generating grey sphere/dodecahedron placeholder blobs.
  */
-export function createProceduralFallbackGltf(kind = 'prop') {
-  const group = new THREE.Group();
-  group.name = `Fallback_${kind}`;
-
-  if (kind === 'cliff' || kind === 'boulder' || kind === 'rock_moss') {
-    const geo = new THREE.DodecahedronGeometry(kind === 'cliff' ? 2.4 : 1.4, 1);
-    const mat = new THREE.MeshStandardMaterial({ color: 0x3b444d, roughness: 0.35 });
-    const m = new THREE.Mesh(geo, mat);
-    m.position.y = kind === 'cliff' ? 1.8 : 0.9;
-    group.add(m);
-  } else if (kind === 'pier') {
-    const deck = new THREE.Mesh(
-      new THREE.BoxGeometry(2.6, 0.25, 11.5),
-      new THREE.MeshStandardMaterial({ color: 0x4f3e2e, roughness: 0.5 })
-    );
-    deck.position.set(0, 2.55, 2.0);
-    group.add(deck);
-  } else if (kind === 'crate' || kind === 'barrel' || kind === 'bucket') {
-    const geo =
-      kind === 'crate'
-        ? new THREE.BoxGeometry(0.85, 0.85, 0.85)
-        : new THREE.CylinderGeometry(0.38, 0.34, 0.9, 8);
-    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x6b5038, roughness: 0.45 }));
-    m.position.y = 0.45;
-    group.add(m);
-  } else if (kind === 'cannon') {
-    const m = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.24, 1.4, 8).rotateX(Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: 0x262b30, roughness: 0.3, metalness: 0.8 })
-    );
-    m.position.y = 0.45;
-    group.add(m);
-  } else if (kind === 'lantern') {
-    const glass = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.14, 0.14, 0.28, 6),
-      new THREE.MeshStandardMaterial({ color: 0xffaa44, emissive: 0xff8822 })
-    );
-    glass.name = 'lantern_glass';
-    glass.position.y = 0.2;
-    group.add(glass);
-  } else if (kind === 'fern' || kind === 'grass_clump' || kind === 'moss') {
-    const geo = new THREE.ConeGeometry(kind === 'moss' ? 0.65 : 0.42, kind === 'moss' ? 0.18 : 0.72, 5);
-    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x2c4a26, roughness: 0.45 }));
-    m.position.y = kind === 'moss' ? 0.08 : 0.32;
-    group.add(m);
-  } else {
-    const m = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.12, 0.18, 1.8, 6).rotateZ(Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: 0x4b3b2c, roughness: 0.55 })
-    );
-    m.position.y = 0.15;
-    group.add(m);
-  }
-
-  return { scene: group };
+export function createProceduralFallbackGltf() {
+  return null;
 }
 
 /**

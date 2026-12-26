@@ -51,10 +51,11 @@ async function loadRawGltf(url) {
     // Never cache failures — fall back gracefully to ./ship.glb, then procedural hull
     _gltfCache.delete(encodedUrl);
     if (url !== './ship.glb') {
-      console.warn(`[shipEnhancer] Falling back to ./ship.glb for ${url}`);
+      console.error(`[shipEnhancer] FAILED to load ship GLB URL: ${url} (encoded: ${encodedUrl}) — falling back to ./ship.glb`);
       const fb = await safeLoadAsset(getLoader().loadAsync('./ship.glb'), null, 12000, './ship.glb');
       if (fb?.scene) return { gltf: fb, usedFallback: true };
     }
+    console.error(`[shipEnhancer] FAILED to load fallback ./ship.glb — using procedural hull`);
     return { gltf: createFallbackShipGltf(), usedFallback: true };
   });
 
@@ -95,7 +96,7 @@ function removeFlatSlabChildMeshes(modelRoot) {
     if (info.obj === sortedByH[0].obj) continue;
     const mW = Math.min(info.size.x, info.size.z);
     const mD = Math.max(info.size.x, info.size.z);
-    const isMuchWider = mW > hullWidth * 1.35 || mD > hullDepth * 1.35;
+    const isMuchWider = mW > hullWidth * 1.45 || mD > hullDepth * 1.45;
     const isFlat = info.size.y < totalHeight * 0.22;
     const nameMatch = /base|plinth|pedestal|slab|water|stand|display/i.test(info.obj.name || '');
 
@@ -111,31 +112,95 @@ function removeFlatSlabChildMeshes(modelRoot) {
 }
 
 /**
- * Strict bottom-16% triangle stripper WITH FULL VERTEX COMPACTION for merged
- * AI warship BufferGeometries.
- *
- * CRITICAL: Three.js BufferGeometry.computeBoundingBox() scans EVERY vertex in
- * attributes.position (ignoring index!). Previously keeping unreferenced slab
- * vertices caused rawBox.min.y and width/length to stay pinned to the deleted
- * grey rectangular slab. This rebuilds compact position/normal/uv/color buffers
- * containing ONLY kept vertices so bounding boxes measure ONLY the real ship!
+ * Conditional bottom display-slab stripper WITH FULL VERTEX COMPACTION.
+ * ONLY strips a flat bottom layer when base bands (bottom 0%..16%) are
+ * significantly wider than the main hull (`width > hullMedianWidth * 1.45`),
+ * preserving the complete keel and wooden hull of every clean ship GLB.
+ * Rebuilds compact position/normal/uv/color buffers so Box3 measures ONLY
+ * the cleaned ship geometry.
  */
-function stripBottomSlabAndCompact(srcGeo, stripRatio = 0.16) {
+function detectWideBottomSlabCutoffY(srcGeo) {
   const pos = srcGeo.attributes.position;
-  if (!pos || pos.count < 90) return { geometry: srcGeo.clone(), stripped: false };
+  if (!pos || pos.count < 90) return null;
 
-  let rawMinY = Infinity;
-  let rawMaxY = -Infinity;
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
   for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    if (y < rawMinY) rawMinY = y;
-    if (y > rawMaxY) rawMaxY = y;
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
   }
 
-  const dy = rawMaxY - rawMinY;
-  if (dy < 0.001) return { geometry: srcGeo.clone(), stripped: false };
+  const dy = maxY - minY;
+  if (dy < 0.001) return null;
+  const alongX = (maxX - minX) > (maxZ - minZ);
 
-  const cutoffY = rawMinY + dy * stripRatio;
+  const bandCount = 25; // 0%..50% in 2% bands
+  const bandMinW = new Float32Array(bandCount).fill(Infinity);
+  const bandMaxW = new Float32Array(bandCount).fill(-Infinity);
+  const bandCnt = new Int32Array(bandCount);
+
+  for (let i = 0; i < pos.count; i++) {
+    const rel = (pos.getY(i) - minY) / dy;
+    if (rel < 0 || rel >= 0.50) continue;
+    const b = Math.min(bandCount - 1, Math.floor(rel / 0.02));
+    const wVal = alongX ? pos.getZ(i) : pos.getX(i);
+    if (wVal < bandMinW[b]) bandMinW[b] = wVal;
+    if (wVal > bandMaxW[b]) bandMaxW[b] = wVal;
+    bandCnt[b]++;
+  }
+
+  const bandW = new Float32Array(bandCount);
+  for (let b = 0; b < bandCount; b++) {
+    bandW[b] = bandCnt[b] > 10 ? (bandMaxW[b] - bandMinW[b]) : 0;
+  }
+
+  // Median hull width sampled across upper hull / lower deck region (18%..42% height)
+  const hullSamples = [];
+  for (let b = 9; b <= 20; b++) {
+    if (bandW[b] > 0) hullSamples.push(bandW[b]);
+  }
+  hullSamples.sort((a, b) => a - b);
+  const hullMedianWidth = hullSamples[Math.floor(hullSamples.length / 2)] || 0;
+  if (hullMedianWidth <= 0.001) return null;
+
+  // Detect a wide flat base slab anchored in the bottom 6% (b = 0..2) so narrow-keel ships
+  // whose hulls widen naturally around 8%..16% (like Black Flag Man-o'-War) stay untouched!
+  let baseSlabFound = false;
+  let slabTopBand = -1;
+  for (let b = 0; b <= 2; b++) {
+    if (bandCnt[b] > 40 && bandW[b] > hullMedianWidth * 1.45) {
+      baseSlabFound = true;
+      slabTopBand = b;
+    }
+  }
+  if (!baseSlabFound) return null;
+
+  // Extend upward while contiguous bands remain wider than the hull (up to 16% max)
+  for (let b = slabTopBand + 1; b <= 7; b++) {
+    if (bandCnt[b] > 40 && bandW[b] > hullMedianWidth * 1.38) {
+      slabTopBand = b;
+    } else {
+      break;
+    }
+  }
+
+  const cutRatio = Math.min(0.16, (slabTopBand + 1) * 0.02);
+  return minY + dy * cutRatio;
+}
+
+function stripBottomSlabAndCompact(srcGeo) {
+  const cutoffY = detectWideBottomSlabCutoffY(srcGeo);
+  if (cutoffY === null) {
+    const clean = srcGeo.clone();
+    clean.computeBoundingBox();
+    clean.computeBoundingSphere();
+    return { geometry: clean, stripped: false };
+  }
+
+  const pos = srcGeo.attributes.position;
   const nrm = srcGeo.attributes.normal;
   const uv = srcGeo.attributes.uv;
   const col = srcGeo.attributes.color;
@@ -144,7 +209,6 @@ function stripBottomSlabAndCompact(srcGeo, stripRatio = 0.16) {
   const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
   const getIdx = (k) => (idx ? idx.getX(k) : k);
 
-  // Remap kept vertices into brand-new compact typed arrays
   const remap = new Int32Array(pos.count);
   remap.fill(-1);
   const keptOldVerts = [];
@@ -157,9 +221,7 @@ function stripBottomSlabAndCompact(srcGeo, stripRatio = 0.16) {
     const y0 = pos.getY(i0);
     const y1 = pos.getY(i1);
     const y2 = pos.getY(i2);
-    const avgY = (y0 + y1 + y2) / 3;
-    // Remove all triangles in bottom 16% of model height (no hanging slab skirts!)
-    if (avgY < cutoffY || Math.min(y0, y1, y2) < cutoffY - dy * 0.01) continue;
+    if ((y0 + y1 + y2) / 3 < cutoffY || Math.min(y0, y1, y2) < cutoffY - 0.006) continue;
 
     for (const oldI of [i0, i1, i2]) {
       let ni = remap[oldI];
@@ -173,7 +235,10 @@ function stripBottomSlabAndCompact(srcGeo, stripRatio = 0.16) {
   }
 
   if (newIndices.length < 90 || keptOldVerts.length < 30) {
-    return { geometry: srcGeo.clone(), stripped: false };
+    const clean = srcGeo.clone();
+    clean.computeBoundingBox();
+    clean.computeBoundingSphere();
+    return { geometry: clean, stripped: false };
   }
 
   const vCount = keptOldVerts.length;
@@ -209,7 +274,6 @@ function stripBottomSlabAndCompact(srcGeo, stripRatio = 0.16) {
   if (newUV) out.setAttribute('uv', new THREE.BufferAttribute(newUV, 2));
   if (newCol) out.setAttribute('color', new THREE.BufferAttribute(newCol, col.itemSize));
   out.setIndex(newIndices);
-  // Recompute bounds AFTER slab deletion & vertex compaction!
   out.computeBoundingBox();
   out.computeBoundingSphere();
   if (!newNrm) out.computeVertexNormals();
@@ -682,7 +746,7 @@ export async function loadEnhancedShip(shipDef, options = {}) {
 
     let geo = obj.geometry;
     if (!usedFallback && shipDef.modelUrl !== './ship.glb') {
-      const stripResult = stripBottomSlabAndCompact(geo, 0.16);
+      const stripResult = stripBottomSlabAndCompact(geo);
       geo = stripResult.geometry;
       if (stripResult.stripped) clippedPedestal = true;
     } else {
@@ -727,12 +791,15 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
   const scaledSize = scaledBox.getSize(new THREE.Vector3());
 
-  // Submerge keel & lower ~32% of wooden hull physically BELOW y = 0 (true waterline at y = 0)
-  const draftRatio = shipDef.draftRatio ?? 0.125;
-  const draftOffset = Math.max(1.2, scaledSize.y * draftRatio);
+  // Compute single reliable waterline offset: bottom 10% keel submerged below y = 0,
+  // 90% (full wooden hull, gunports, deck & railings) sitting cleanly ABOVE water!
+  const finalBox = new THREE.Box3().setFromObject(modelRoot);
+  const hullHeight = finalBox.max.y - finalBox.min.y;
+  modelRoot.userData.seatOffsetY = -finalBox.min.y - (hullHeight * 0.10);
+  modelRoot.userData.hullHeight = hullHeight;
   modelRoot.position.set(
     -scaledCenter.x,
-    -scaledBox.min.y - draftOffset,
+    modelRoot.userData.seatOffsetY,
     -scaledCenter.z
   );
   orientContainer.add(modelRoot);
@@ -751,6 +818,8 @@ export async function loadEnhancedShip(shipDef, options = {}) {
 
   const hullTiltGroup = new THREE.Group();
   hullTiltGroup.name = `Hull_${shipDef.id}`;
+  hullTiltGroup.userData.seatOffsetY = modelRoot.userData.seatOffsetY;
+  hullTiltGroup.userData.hullHeight = modelRoot.userData.hullHeight;
   hullTiltGroup.add(orientContainer);
 
   const lanterns = attachShipLanterns(hullTiltGroup, lanternMounts, {
@@ -776,6 +845,8 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     hullMesh: primaryHull,
     hullLocalBox: normalizedBox,
     clippedPedestal,
+    seatOffsetY: modelRoot.userData.seatOffsetY,
+    hullHeight: modelRoot.userData.hullHeight,
     dimensions: {
       length: normalizedSize.z,
       beam: normalizedSize.x,

@@ -29,7 +29,6 @@ import { spawnOceanSplash } from './splash.js';
 import { HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
 import {
   safeLoadAsset,
-  createProceduralFallbackGltf,
   createSolidDataTexture,
 } from './safeLoad.js';
 
@@ -176,17 +175,18 @@ function getIslandSlopeNormalY(island, worldX, worldZ) {
 }
 
 /**
- * High-resolution 160x160 ridged-multifractal island mountain mesh.
+ * High-resolution 128x128 ridged-multifractal island mountain mesh grounded from
+ * y = -3.5 underwater up to peak height.
  */
 function createRidgedIslandGeometry(isl) {
-  const segs = 160;
+  const segs = 128;
   const size = isl.radius * 2.6;
   const geo = new THREE.PlaneGeometry(size, size, segs, segs);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const h = getIslandGroundHeight(isl, isl.x + pos.getX(i), isl.z + pos.getZ(i));
-    pos.setY(i, h < -900 ? -5.5 : h);
+    pos.setY(i, h < -900 ? -3.5 : Math.max(-3.5, h));
   }
   geo.computeVertexNormals();
   return geo;
@@ -715,8 +715,9 @@ export async function createWorld(scene, gameState, hooks = {}) {
 
   const uWindTime = uniform(0);
 
-  const safeGltf = (url, kind) =>
-    safeLoadAsset(gltfLoader.loadAsync(url), createProceduralFallbackGltf(kind), 12000, url);
+  // Return null if any secondary GLTF fails — simply skip spawning instead of drawing grey blobs!
+  const safeGltf = (url) =>
+    safeLoadAsset(gltfLoader.loadAsync(url), null, 12000, url);
   const safeTex = (url, r, g, b, isSRGB) =>
     safeLoadAsset(texLoader.loadAsync(url), createSolidDataTexture(r, g, b, isSRGB), 12000, url);
   // Heavy 2K EXR normal maps (~9-11 MB each): cap at 7.5s and gracefully fall back to procedural relief
@@ -801,6 +802,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
   });
 
   const findOrigMat = (gltf) => {
+    if (!gltf?.scene) return null;
     let found = null;
     gltf.scene.traverse((o) => {
       if (!found && o.isMesh && o.material) found = o.material;
@@ -820,39 +822,43 @@ export async function createWorld(scene, gameState, hooks = {}) {
   const mossMat = createWindClutterMaterial(findOrigMat(mossGltf), uWindTime, 0.08, 0.35, true);
 
   let cliffGeo = null;
-  cliffGltf.scene.traverse((o) => { if (!cliffGeo && o.isMesh) cliffGeo = bakeCenteredGeometry(o, true); });
+  if (cliffGltf?.scene) cliffGltf.scene.traverse((o) => { if (!cliffGeo && o.isMesh) cliffGeo = bakeCenteredGeometry(o, true); });
   let boulderGeo = null;
-  boulderGltf.scene.traverse((o) => { if (!boulderGeo && o.isMesh) boulderGeo = bakeCenteredGeometry(o, true); });
+  if (boulderGltf?.scene) boulderGltf.scene.traverse((o) => { if (!boulderGeo && o.isMesh) boulderGeo = bakeCenteredGeometry(o, true); });
   const mossRockGeos = [];
-  rockMossGltf.scene.traverse((o) => { if (o.isMesh) mossRockGeos.push(bakeCenteredGeometry(o, true)); });
+  if (rockMossGltf?.scene) rockMossGltf.scene.traverse((o) => { if (o.isMesh) mossRockGeos.push(bakeCenteredGeometry(o, true)); });
 
   // Pick compact undergrowth geometries for crisp silhouettes at Intel Iris Xe FPS
   const fernGeos = [];
-  fernGltf.scene.traverse((o) => {
-    if (o.isMesh && o.geometry.index && o.geometry.index.count / 3 < 1000) {
-      fernGeos.push(bakeCenteredGeometry(o, true));
+  if (fernGltf?.scene) {
+    fernGltf.scene.traverse((o) => {
+      if (o.isMesh && o.geometry.index && o.geometry.index.count / 3 < 1000) {
+        fernGeos.push(bakeCenteredGeometry(o, true));
+      }
+    });
+    if (!fernGeos.length) {
+      fernGltf.scene.traverse((o) => { if (!fernGeos.length && o.isMesh) fernGeos.push(bakeCenteredGeometry(o, true)); });
     }
-  });
-  if (!fernGeos.length) {
-    fernGltf.scene.traverse((o) => { if (!fernGeos.length && o.isMesh) fernGeos.push(bakeCenteredGeometry(o, true)); });
   }
 
   const grassGeos = [];
-  grassClumpGltf.scene.traverse((o) => {
-    if (o.isMesh && grassGeos.length < 3) {
-      const tris = (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3;
-      if (tris >= 240 && tris <= 520) grassGeos.push(bakeCenteredGeometry(o, true));
+  if (grassClumpGltf?.scene) {
+    grassClumpGltf.scene.traverse((o) => {
+      if (o.isMesh && grassGeos.length < 3) {
+        const tris = (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3;
+        if (tris >= 240 && tris <= 520) grassGeos.push(bakeCenteredGeometry(o, true));
+      }
+    });
+    if (!grassGeos.length) {
+      grassClumpGltf.scene.traverse((o) => { if (!grassGeos.length && o.isMesh) grassGeos.push(bakeCenteredGeometry(o, true)); });
     }
-  });
-  if (!grassGeos.length) {
-    grassClumpGltf.scene.traverse((o) => { if (!grassGeos.length && o.isMesh) grassGeos.push(bakeCenteredGeometry(o, true)); });
   }
 
   const branchGeos = [];
-  branchesGltf.scene.traverse((o) => { if (o.isMesh) branchGeos.push(bakeCenteredGeometry(o, true)); });
+  if (branchesGltf?.scene) branchesGltf.scene.traverse((o) => { if (o.isMesh) branchGeos.push(bakeCenteredGeometry(o, true)); });
 
   const mossPatchGeos = [];
-  mossGltf.scene.traverse((o) => { if (o.isMesh && mossPatchGeos.length < 3) mossPatchGeos.push(bakeCenteredGeometry(o, true)); });
+  if (mossGltf?.scene) mossGltf.scene.traverse((o) => { if (o.isMesh && mossPatchGeos.length < 3) mossPatchGeos.push(bakeCenteredGeometry(o, true)); });
 
   // ── 5 High-Res 160x160 Ridged Mountain Islands ──
   const islands = [
@@ -923,8 +929,8 @@ export async function createWorld(scene, gameState, hooks = {}) {
       const sy = 2.4 + rand() * 2.4;
       const sz = 2.4 + rand() * 2.0;
       const rockHeight = cliffBaseH * sy;
-      // Sink rock base deeply (-25% height) below surface/waterline — zero air gaps!
-      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.25;
+      // Embed rock base firmly into terrain (y = groundY - rockHeight * 0.22) — zero floating rocks!
+      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.22;
 
       cliffTransforms.push({
         x: wx, y: seatedY, z: wz,
@@ -949,7 +955,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
 
       const s = 2.6 + rand() * 2.2;
       const rockHeight = boulderBaseH * s;
-      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.25;
+      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.22;
 
       boulderTransforms.push({
         x: wx, y: seatedY, z: wz,
@@ -961,26 +967,28 @@ export async function createWorld(scene, gameState, hooks = {}) {
       placed++;
     }
 
-    const mossRockTarget = isl.isHarbor ? 28 : 20;
-    for (let attempt = 0, placed = 0; attempt < mossRockTarget * 6 && placed < mossRockTarget; attempt++) {
-      let ang = rand() * Math.PI * 2;
-      if (isl.isHarbor && Math.sin(ang) > 0.52 && Math.abs(Math.cos(ang)) < 0.50) ang += Math.PI;
-      const dist = isl.radius * (0.62 + rand() * 0.32);
-      const wx = isl.x + Math.cos(ang) * dist;
-      const wz = isl.z + Math.sin(ang) * dist;
-      const groundY = getIslandGroundHeight(isl, wx, wz);
-      if (groundY < -1.5) continue;
+    if (mossRockGeos.length) {
+      const mossRockTarget = isl.isHarbor ? 28 : 20;
+      for (let attempt = 0, placed = 0; attempt < mossRockTarget * 6 && placed < mossRockTarget; attempt++) {
+        let ang = rand() * Math.PI * 2;
+        if (isl.isHarbor && Math.sin(ang) > 0.52 && Math.abs(Math.cos(ang)) < 0.50) ang += Math.PI;
+        const dist = isl.radius * (0.62 + rand() * 0.32);
+        const wx = isl.x + Math.cos(ang) * dist;
+        const wz = isl.z + Math.sin(ang) * dist;
+        const groundY = getIslandGroundHeight(isl, wx, wz);
+        if (groundY < -1.5) continue;
 
-      const bIdx = placed % mossRockGeos.length;
-      const s = 2.2 + rand() * 2.4;
-      const rockHeight = mossRockBaseHs[bIdx] * s;
-      const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.25;
+        const bIdx = placed % mossRockGeos.length;
+        const s = 2.2 + rand() * 2.4;
+        const rockHeight = mossRockBaseHs[bIdx] * s;
+        const seatedY = Math.max(groundY, -0.4) - rockHeight * 0.22;
 
-      mossRockBuckets[bIdx].push({
-        x: wx, y: seatedY, z: wz,
-        rx: (rand() - 0.5) * 0.20, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.20, s,
-      });
-      placed++;
+        mossRockBuckets[bIdx].push({
+          x: wx, y: seatedY, z: wz,
+          rx: (rand() - 0.5) * 0.20, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.20, s,
+        });
+        placed++;
+      }
     }
 
     const mistCount = isl.isHarbor ? 6 : 4;
@@ -1014,7 +1022,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
       const sx = 5.5 + rand() * 3.5;
       const sy = 6.5 + rand() * 4.5;
       const sz = 5.5 + rand() * 3.0;
-      const seatedY = Math.max(groundY, -0.4) - cliffBaseH * sy * 0.25;
+      const seatedY = Math.max(groundY, -0.4) - cliffBaseH * sy * 0.22;
       cliffTransforms.push({
         x: wx, y: seatedY, z: wz,
         rx: (rand() - 0.5) * 0.14, ry: ang + Math.PI * 0.5, rz: (rand() - 0.5) * 0.14,
@@ -1031,7 +1039,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
       if (groundY < -1.5) continue;
 
       const s = 7.5 + rand() * 5.5;
-      const seatedY = Math.max(groundY, -0.4) - boulderBaseH * s * 0.25;
+      const seatedY = Math.max(groundY, -0.4) - boulderBaseH * s * 0.22;
       boulderTransforms.push({
         x: wx, y: seatedY, z: wz,
         rx: (rand() - 0.5) * 0.20, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.20, s,
@@ -1135,64 +1143,72 @@ export async function createWorld(scene, gameState, hooks = {}) {
     }
 
     // 2. Tropical fern clusters (fern_02), wild grass tufts, moss patches — strict dry-land & slope guards
-    const fernTarget = isl.isHarbor ? 44 : 20;
-    for (let a = 0, p = 0; a < fernTarget * 8 && p < fernTarget; a++) {
-      const lx = (rand() - 0.5) * isl.radius * 1.55;
-      const lz = (rand() - 0.5) * isl.radius * 1.55;
-      if (isl.isHarbor && lz > isl.radius * 0.08 && Math.abs(lx) < isl.radius * 0.50) continue;
-      const wx = isl.x + lx, wz = isl.z + lz;
-      const groundY = getIslandGroundHeight(isl, wx, wz);
-      if (groundY < 1.1 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
-      fernBuckets[p % fernBuckets.length].push({
-        x: wx, y: groundY - 0.18, z: wz,
-        ry: rand() * Math.PI * 2, s: 2.6 + rand() * 2.4,
-      });
-      p++;
+    if (fernGeos.length) {
+      const fernTarget = isl.isHarbor ? 44 : 20;
+      for (let a = 0, p = 0; a < fernTarget * 8 && p < fernTarget; a++) {
+        const lx = (rand() - 0.5) * isl.radius * 1.55;
+        const lz = (rand() - 0.5) * isl.radius * 1.55;
+        if (isl.isHarbor && lz > isl.radius * 0.08 && Math.abs(lx) < isl.radius * 0.50) continue;
+        const wx = isl.x + lx, wz = isl.z + lz;
+        const groundY = getIslandGroundHeight(isl, wx, wz);
+        if (groundY < 1.1 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
+        fernBuckets[p % fernBuckets.length].push({
+          x: wx, y: groundY - 0.18, z: wz,
+          ry: rand() * Math.PI * 2, s: 2.6 + rand() * 2.4,
+        });
+        p++;
+      }
     }
 
-    const grassTarget = isl.isHarbor ? 60 : 28;
-    for (let a = 0, p = 0; a < grassTarget * 8 && p < grassTarget; a++) {
-      const lx = (rand() - 0.5) * isl.radius * 1.55;
-      const lz = (rand() - 0.5) * isl.radius * 1.55;
-      if (isl.isHarbor && lz > isl.radius * 0.08 && Math.abs(lx) < isl.radius * 0.50) continue;
-      const wx = isl.x + lx, wz = isl.z + lz;
-      const groundY = getIslandGroundHeight(isl, wx, wz);
-      if (groundY < 1.1 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
-      grassBuckets[p % grassBuckets.length].push({
-        x: wx, y: groundY - 0.18, z: wz,
-        ry: rand() * Math.PI * 2, s: 3.0 + rand() * 2.6,
-      });
-      p++;
+    if (grassGeos.length) {
+      const grassTarget = isl.isHarbor ? 60 : 28;
+      for (let a = 0, p = 0; a < grassTarget * 8 && p < grassTarget; a++) {
+        const lx = (rand() - 0.5) * isl.radius * 1.55;
+        const lz = (rand() - 0.5) * isl.radius * 1.55;
+        if (isl.isHarbor && lz > isl.radius * 0.08 && Math.abs(lx) < isl.radius * 0.50) continue;
+        const wx = isl.x + lx, wz = isl.z + lz;
+        const groundY = getIslandGroundHeight(isl, wx, wz);
+        if (groundY < 1.1 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
+        grassBuckets[p % grassBuckets.length].push({
+          x: wx, y: groundY - 0.18, z: wz,
+          ry: rand() * Math.PI * 2, s: 3.0 + rand() * 2.6,
+        });
+        p++;
+      }
     }
 
-    const mossTarget = isl.isHarbor ? 40 : 22;
-    for (let a = 0, p = 0; a < mossTarget * 8 && p < mossTarget; a++) {
-      const lx = (rand() - 0.5) * isl.radius * 1.65;
-      const lz = (rand() - 0.5) * isl.radius * 1.65;
-      const wx = isl.x + lx, wz = isl.z + lz;
-      const groundY = getIslandGroundHeight(isl, wx, wz);
-      if (groundY < 1.1 || groundY > 18 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
-      mossPatchBuckets[p % mossPatchBuckets.length].push({
-        x: wx, y: groundY - 0.18, z: wz,
-        ry: rand() * Math.PI * 2, s: 4.5 + rand() * 4.5,
-      });
-      p++;
+    if (mossPatchGeos.length) {
+      const mossTarget = isl.isHarbor ? 40 : 22;
+      for (let a = 0, p = 0; a < mossTarget * 8 && p < mossTarget; a++) {
+        const lx = (rand() - 0.5) * isl.radius * 1.65;
+        const lz = (rand() - 0.5) * isl.radius * 1.65;
+        const wx = isl.x + lx, wz = isl.z + lz;
+        const groundY = getIslandGroundHeight(isl, wx, wz);
+        if (groundY < 1.1 || groundY > 18 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
+        mossPatchBuckets[p % mossPatchBuckets.length].push({
+          x: wx, y: groundY - 0.18, z: wz,
+          ry: rand() * Math.PI * 2, s: 4.5 + rand() * 4.5,
+        });
+        p++;
+      }
     }
 
     // 3. Fallen storm branches / logs (dry_branches_medium_01)
-    const logTarget = isl.isHarbor ? 6 : 3;
-    for (let a = 0, p = 0; a < logTarget * 8 && p < logTarget; a++) {
-      const lx = (rand() - 0.5) * isl.radius * 1.3;
-      const lz = (rand() - 0.5) * isl.radius * 1.3;
-      const wx = isl.x + lx, wz = isl.z + lz;
-      const groundY = getIslandGroundHeight(isl, wx, wz);
-      if (groundY < 1.1 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
-      branchBuckets[p % branchBuckets.length].push({
-        x: wx, y: groundY - 0.18, z: wz,
-        rx: (rand() - 0.5) * 0.20, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.20,
-        s: 3.2 + rand() * 2.2,
-      });
-      p++;
+    if (branchGeos.length) {
+      const logTarget = isl.isHarbor ? 6 : 3;
+      for (let a = 0, p = 0; a < logTarget * 8 && p < logTarget; a++) {
+        const lx = (rand() - 0.5) * isl.radius * 1.3;
+        const lz = (rand() - 0.5) * isl.radius * 1.3;
+        const wx = isl.x + lx, wz = isl.z + lz;
+        const groundY = getIslandGroundHeight(isl, wx, wz);
+        if (groundY < 1.1 || getIslandSlopeNormalY(isl, wx, wz) < 0.65) continue;
+        branchBuckets[p % branchBuckets.length].push({
+          x: wx, y: groundY - 0.18, z: wz,
+          rx: (rand() - 0.5) * 0.20, ry: rand() * Math.PI * 2, rz: (rand() - 0.5) * 0.20,
+          s: 3.2 + rand() * 2.2,
+        });
+        p++;
+      }
     }
   }
 
@@ -1219,8 +1235,8 @@ export async function createWorld(scene, gameState, hooks = {}) {
       const wz = hm.z + Math.sin(ang) * d;
       const groundY = getIslandGroundHeight(hm, wx, wz);
       if (groundY < 1.1 || getIslandSlopeNormalY(hm, wx, wz) < 0.65) continue;
-      fernBuckets[placed % fernBuckets.length].push({ x: wx, y: groundY - 0.18, z: wz, ry: rand() * Math.PI * 2, s: 7.0 + rand() * 4.0 });
-      grassBuckets[placed % grassBuckets.length].push({ x: wx, y: groundY - 0.18, z: wz, ry: rand() * Math.PI * 2, s: 7.5 + rand() * 4.5 });
+      if (fernBuckets.length) fernBuckets[placed % fernBuckets.length].push({ x: wx, y: groundY - 0.18, z: wz, ry: rand() * Math.PI * 2, s: 7.0 + rand() * 4.0 });
+      if (grassBuckets.length) grassBuckets[placed % grassBuckets.length].push({ x: wx, y: groundY - 0.18, z: wz, ry: rand() * Math.PI * 2, s: 7.5 + rand() * 4.5 });
       placed++;
     }
   }
@@ -1290,6 +1306,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
     'modular_wooden_pier_section_05',
   ]);
   const makePierClone = () => {
+    if (!pierGltf?.scene) return null;
     const c = pierGltf.scene.clone(true);
     c.traverse((o) => {
       if (o.name && o.name.startsWith('modular_wooden_pier_') && !keepPierSections.has(o.name)) {
@@ -1305,14 +1322,18 @@ export async function createWorld(scene, gameState, hooks = {}) {
     return c;
   };
   const mainPier = makePierClone();
-  mainPier.rotation.y = Math.PI;
-  mainPier.position.set(0, pierYOffset, 2.0);
-  harborGroup.add(mainPier);
+  if (mainPier) {
+    mainPier.rotation.y = Math.PI;
+    mainPier.position.set(0, pierYOffset, 2.0);
+    harborGroup.add(mainPier);
+  }
 
   const pierEnd = makePierClone();
-  pierEnd.rotation.y = Math.PI;
-  pierEnd.position.set(0, pierYOffset, -22.0);
-  harborGroup.add(pierEnd);
+  if (pierEnd) {
+    pierEnd.rotation.y = Math.PI;
+    pierEnd.position.set(0, pierYOffset, -22.0);
+    harborGroup.add(pierEnd);
+  }
 
   // Solid wet-timber seabed support pilings extending from y = -3.5 up into pier deck (zero floating sections!)
   const pilingHeight = pierDeckY + 0.05 - (-3.5);
@@ -1351,35 +1372,39 @@ export async function createWorld(scene, gameState, hooks = {}) {
   });
 
   // Grounded harbor lanterns sitting strictly on pier deck (|x| <= 2.15) — NEVER hanging outside over water!
-  for (const [lx, lz] of [
-    [-2.05, 25.0],
-    [2.05, 25.0],
-    [-2.05, 11.5],
-    [2.05, 11.5],
-  ]) {
-    const lClone = lanternGltf.scene.clone(true);
-    lClone.traverse((o) => {
-      if (o.isMesh) {
-        if ((o.name || '').toLowerCase().includes('glass')) o.material = beaconGlowMat;
-        else o.material = preserveWetWoodMaterial(o.material, 0xb58f48, 0.85);
-      }
-    });
-    lClone.scale.setScalar(4.4);
-    seatOnDeck(lClone, lx, lz, pierDeckY - 0.02, 0);
+  if (lanternGltf?.scene) {
+    for (const [lx, lz] of [
+      [-2.05, 25.0],
+      [2.05, 25.0],
+      [-2.05, 11.5],
+      [2.05, 11.5],
+    ]) {
+      const lClone = lanternGltf.scene.clone(true);
+      lClone.traverse((o) => {
+        if (o.isMesh) {
+          if ((o.name || '').toLowerCase().includes('glass')) o.material = beaconGlowMat;
+          else o.material = preserveWetWoodMaterial(o.material, 0xb58f48, 0.85);
+        }
+      });
+      lClone.scale.setScalar(4.4);
+      seatOnDeck(lClone, lx, lz, pierDeckY - 0.02, 0);
+    }
   }
 
   // Harbor Beacon Lantern + Orb mounted directly on top of section_05 wooden arch crossbeam
   const archZ = 2.0 + 5.76 * pierScale;
   const archTopY = 6.30 * pierScale + pierYOffset;
-  const archLantern = lanternGltf.scene.clone(true);
-  archLantern.traverse((o) => {
-    if (o.isMesh) {
-      if ((o.name || '').toLowerCase().includes('glass')) o.material = beaconGlowMat;
-      else o.material = preserveWetWoodMaterial(o.material, 0xb58f48, 0.85);
-    }
-  });
-  archLantern.scale.setScalar(5.2);
-  seatOnDeck(archLantern, 0, archZ, archTopY - 0.15, 0);
+  if (lanternGltf?.scene) {
+    const archLantern = lanternGltf.scene.clone(true);
+    archLantern.traverse((o) => {
+      if (o.isMesh) {
+        if ((o.name || '').toLowerCase().includes('glass')) o.material = beaconGlowMat;
+        else o.material = preserveWetWoodMaterial(o.material, 0xb58f48, 0.85);
+      }
+    });
+    archLantern.scale.setScalar(5.2);
+    seatOnDeck(archLantern, 0, archZ, archTopY - 0.15, 0);
+  }
 
   const beaconOrb = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 12), beaconGlowMat);
   beaconOrb.position.set(0, archTopY + 1.05, archZ);
@@ -1396,46 +1421,60 @@ export async function createWorld(scene, gameState, hooks = {}) {
   });
 
   // Coastal defense cannons firmly seated inside pier deck bounds (|x| <= 1.85)
-  for (const [cx, cz, ry] of [
-    [-1.7, 21.0, -Math.PI * 0.14],
-    [1.7, 21.0, Math.PI * 0.14],
-  ]) {
-    const cClone = cannonGltf.scene.clone(true);
-    cClone.traverse((o) => {
-      if (o.isMesh) o.material = preserveWetWoodMaterial(o.material, 0x90969c, 0.65);
-    });
-    cClone.scale.setScalar(1.65);
-    seatOnDeck(cClone, cx, cz, pierDeckY - 0.02, ry);
+  if (cannonGltf?.scene) {
+    for (const [cx, cz, ry] of [
+      [-1.7, 21.0, -Math.PI * 0.14],
+      [1.7, 21.0, Math.PI * 0.14],
+    ]) {
+      const cClone = cannonGltf.scene.clone(true);
+      cClone.traverse((o) => {
+        if (o.isMesh) o.material = preserveWetWoodMaterial(o.material, 0x90969c, 0.65);
+      });
+      cClone.scale.setScalar(1.65);
+      seatOnDeck(cClone, cx, cz, pierDeckY - 0.02, ry);
+    }
   }
 
-  const cratePrototype = crateGltf.scene;
-  cratePrototype.traverse((o) => {
-    if (o.isMesh) o.material = preserveWetWoodMaterial(o.material, 0xa89580, 0.08);
-  });
-  const barrelPrototype = barrelGltf.scene;
-  barrelPrototype.traverse((o) => {
-    if (o.isMesh) o.material = preserveWetWoodMaterial(o.material, 0x9e7d64, 0.12);
-  });
-  const bucketPrototype = bucketGltf.scene;
-  bucketPrototype.traverse((o) => {
-    if (o.isMesh) o.material = preserveWetWoodMaterial(o.material, 0x9b8269, 0.18);
-  });
+  const cratePrototype = crateGltf?.scene || null;
+  if (cratePrototype) {
+    cratePrototype.traverse((o) => {
+      if (o.isMesh) o.material = preserveWetWoodMaterial(o.material, 0xa89580, 0.08);
+    });
+  }
+  const barrelPrototype = barrelGltf?.scene || null;
+  if (barrelPrototype) {
+    barrelPrototype.traverse((o) => {
+      if (o.isMesh) o.material = preserveWetWoodMaterial(o.material, 0x9e7d64, 0.12);
+    });
+  }
+  const bucketPrototype = bucketGltf?.scene || null;
+  if (bucketPrototype) {
+    bucketPrototype.traverse((o) => {
+      if (o.isMesh) o.material = preserveWetWoodMaterial(o.material, 0x9b8269, 0.18);
+    });
+  }
 
   // Crates, barrels & wooden buckets seated strictly on top of pier deck planks (|x| <= 2.0)
-  for (const [px, pz, ry] of [[-1.65, 7.2, 0.3], [-1.55, 9.0, -0.2], [1.75, 5.5, 0.8]]) {
-    const cr = cratePrototype.clone(true);
-    cr.scale.setScalar(2.3);
-    seatOnDeck(cr, px, pz, pierDeckY - 0.02, ry);
+  if (cratePrototype) {
+    for (const [px, pz, ry] of [[-1.65, 7.2, 0.3], [-1.55, 9.0, -0.2], [1.75, 5.5, 0.8]]) {
+      const cr = cratePrototype.clone(true);
+      cr.scale.setScalar(2.3);
+      seatOnDeck(cr, px, pz, pierDeckY - 0.02, ry);
+    }
   }
-  for (const [px, pz] of [[1.65, 13.0], [1.85, 14.6], [-1.85, 13.4]]) {
-    const br = barrelPrototype.clone(true);
-    br.scale.setScalar(1.75);
-    seatOnDeck(br, px, pz, pierDeckY - 0.02, 0);
+  if (barrelPrototype) {
+    for (const [px, pz] of [[1.65, 13.0], [1.85, 14.6], [-1.85, 13.4]]) {
+      const br = barrelPrototype.clone(true);
+      br.scale.setScalar(1.75);
+      seatOnDeck(br, px, pz, pierDeckY - 0.02, 0);
+    }
   }
-  for (const [px, pz, ry] of [[1.25, 15.2, 0.4], [-1.65, 15.0, -0.7], [1.8, 7.1, 1.2]]) {
-    const bk = bucketPrototype.clone(true);
-    bk.scale.setScalar(2.1);
-    seatOnDeck(bk, px, pz, pierDeckY - 0.02, ry);
+  if (bucketPrototype) {
+    for (const [px, pz, ry] of [[1.25, 15.2, 0.4], [-1.65, 15.0, -0.7], [1.8, 7.1, 1.2]]) {
+      const bk = bucketPrototype.clone(true);
+      bk.scale.setScalar(2.1);
+      seatOnDeck(bk, px, pz, pierDeckY - 0.02, ry);
+    }
   }
 
   // ── Golden Safe-Zone Mooring Ring (radius 48) ──
@@ -1485,6 +1524,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
   });
 
   function spawnSupplyCrateAt(x, z, fromDrop = false) {
+    if (!cratePrototype) return;
     const mesh = cratePrototype.clone(true);
     mesh.scale.setScalar(fromDrop ? 4.2 : 3.7);
     mesh.position.set(x, 0.4, z);
@@ -1502,6 +1542,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
   }
 
   function spawnPowderBarrelAt(x, z, isTutorial = false) {
+    if (!barrelPrototype) return;
     const mesh = barrelPrototype.clone(true);
     const band = new THREE.Mesh(redBandGeo, redBandMat);
     band.position.y = 0.44;

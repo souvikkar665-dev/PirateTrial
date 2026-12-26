@@ -224,8 +224,14 @@ async function buildTutorialShipVisual() {
 
   const hullTiltGroup = new THREE.Group();
   hullTiltGroup.name = 'PirateShipHullTilt';
-  const draftOffset = 0.55;
-  rawModel.position.set(-scaledCenter.x, -scaledBox.min.y - draftOffset, -scaledCenter.z);
+  // Bottom 10% keel submerged below y = 0; 90% (full wooden hull, gunports & deck) sits ABOVE water
+  const hullHeight = scaledBox.max.y - scaledBox.min.y;
+  const draftOffset = hullHeight * 0.10;
+  rawModel.userData.seatOffsetY = -scaledBox.min.y - draftOffset;
+  rawModel.userData.hullHeight = hullHeight;
+  hullTiltGroup.userData.seatOffsetY = rawModel.userData.seatOffsetY;
+  hullTiltGroup.userData.hullHeight = hullHeight;
+  rawModel.position.set(-scaledCenter.x, rawModel.userData.seatOffsetY, -scaledCenter.z);
   hullTiltGroup.add(rawModel);
   if (rawSize.x > rawSize.z) {
     hullTiltGroup.rotation.y = Math.PI / 2;
@@ -558,11 +564,9 @@ export async function loadShip(scene, initialOptions = {}) {
       const portY = getWaveHeightAt(px + port.x * halfWidth, pz + port.z * halfWidth, elapsedTime);
       const starboardY = getWaveHeightAt(px - port.x * halfWidth, pz - port.z * halfWidth, elapsedTime);
 
-      // Zero positive levitation: keel rides submerged below y=0 with gentle 0.55x heave damping on small hulls
-      const heaveFactor = currentDef.heaveFactor ?? 0.80;
-      const shipDraftOffset = currentDef.shipDraftOffset ?? 0.26;
+      // Wave-coupled heave relative to baked 8%-keel waterline — hull & deck stay above waves!
       const avgWaveY = (bowY + sternY + portY + starboardY) * 0.25;
-      const targetHeave = avgWaveY * heaveFactor - shipDraftOffset;
+      const targetHeave = avgWaveY * 0.65;
 
       // Dynamic bow climb/dive pitch (-atan2 puts +Z bow UP when bowY > sternY)
       const throttlePitch = -THREE.MathUtils.clamp(speed / maxSpd, -0.3, 1.0) * 0.032;

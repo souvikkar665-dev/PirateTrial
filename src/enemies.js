@@ -494,9 +494,8 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
         const portY = getWaveHeightAt(px + e.port.x * halfWidth, pz + e.port.z * halfWidth, elapsedTime);
         const starboardY = getWaveHeightAt(px - e.port.x * halfWidth, pz - e.port.z * halfWidth, elapsedTime);
 
-        const heaveFactor = e.def.heaveFactor ?? 0.80;
-        const shipDraftOffset = e.def.shipDraftOffset ?? 0.24;
-        const targetHeave = (bowY + sternY + portY + starboardY) * 0.25 * heaveFactor - shipDraftOffset;
+        // Wave-coupled heave relative to baked 8%-keel waterline — hulls ride proud above waves!
+        const targetHeave = (bowY + sternY + portY + starboardY) * 0.25 * 0.65;
         const targetPitch = THREE.MathUtils.clamp(-Math.atan2(bowY - sternY, halfLength * 2) * 1.15, -0.28, 0.28);
         const targetRoll = THREE.MathUtils.clamp(Math.atan2(portY - starboardY, halfWidth * 2) * 1.25, -0.30, 0.30);
 
