@@ -13,6 +13,7 @@ import { createDockyard } from './dockyard.js';
 import { createTargeting } from './targeting.js';
 import { initInput, isHeld, onAction, blurActiveElement } from './input.js';
 import { createGameState, PLAYER_SHIPS, HARBOR_DOCK_POS } from './gameState.js';
+import { detectGPUAndProfile } from './gpuProfile.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Matches upgraded 174px medallion SVG geometry (r=74 outer, r=59.5 inner)
@@ -85,6 +86,7 @@ if (compassEnemyBlips) {
 
 async function init() {
   initInput();
+  const gpuProfile = await detectGPUAndProfile();
 
   const renderer = new THREE.WebGPURenderer({
     canvas,
@@ -140,7 +142,11 @@ async function init() {
   const env = await setupEnvironment(scene);
 
   setLoadingLabel('SCULPTING FFT OCEAN...');
-  const ocean = createOcean(env.sunDirection, { env, resolution: 256 });
+  const ocean = createOcean(env.sunDirection, {
+    env,
+    resolution: 256,
+    optimized: gpuProfile.isOptimized(),
+  });
   scene.add(ocean.mesh);
   await ocean.warmup(renderer, 0);
 
@@ -148,7 +154,103 @@ async function init() {
   const ship = await loadShip(scene, { x: 0, z: 0, heading: Math.PI });
   const storm = createStorm(scene, env);
   const cannons = initCannons(scene, ship, camera, controls, storm.audioCtx, storm.masterCompressor);
+  cannons.setOptimized(gpuProfile.isOptimized());
   const postProcessing = createPostProcessing(renderer, scene, camera);
+
+  // Compact FPS / Frame-Time + GPU Detection + Auto / High / Optimized Profile widget
+  let perfFpsEl = null;
+  let perfGpuEl = null;
+  let perfProfileEl = null;
+  const syncQualityUI = () => {
+    const info = gpuProfile.getGPUInfo();
+    const mode = gpuProfile.getMode();
+    const active = gpuProfile.getActiveProfile().toUpperCase();
+    const autoNote = gpuProfile.getAutoDowngraded() ? ' (AUTO)' : '';
+    if (perfGpuEl) perfGpuEl.textContent = info.name;
+    if (perfProfileEl) {
+      perfProfileEl.textContent = `${active}${autoNote}`;
+      perfProfileEl.classList.toggle('is-opt', active === 'OPTIMIZED');
+    }
+    document.querySelectorAll('#perf-hud-wrap .ph-btn').forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.mode === mode);
+    });
+  };
+  (function mountPerfAndQualityUI() {
+    const style = document.createElement('style');
+    style.textContent = `
+      #perf-hud-wrap {
+        position: fixed; top: 44px; right: 16px; z-index: 44; width: 196px;
+        padding: 7px 9px; border-radius: 5px; font-family: 'Inter', system-ui, sans-serif;
+        background: rgba(10, 14, 20, 0.84); border: 1px solid rgba(157, 123, 52, 0.72);
+        color: #e8d8b8; backdrop-filter: blur(6px); font-size: 10px; line-height: 1.3;
+        box-shadow: 0 6px 18px rgba(0,0,0,0.55); pointer-events: auto;
+      }
+      .ph-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 3px; }
+      #perf-fps-readout { font-weight: 700; color: #ffe599; font-variant-numeric: tabular-nums; font-size: 11px; }
+      #perf-profile-badge {
+        font-size: 8.5px; font-weight: 800; letter-spacing: 0.06em; padding: 1px 5px;
+        border-radius: 3px; background: rgba(68, 128, 86, 0.36); color: #b8f2c8; border: 1px solid rgba(120, 210, 145, 0.45);
+      }
+      #perf-profile-badge.is-opt {
+        background: rgba(164, 124, 42, 0.36); color: #ffe399; border-color: rgba(230, 190, 92, 0.55);
+      }
+      #perf-gpu-label {
+        font-size: 9px; color: #b9c5d4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        margin-bottom: 5px;
+      }
+      .ph-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+      .ph-btn {
+        background: rgba(26, 22, 16, 0.9); color: #cbb992; border: 1px solid rgba(125, 98, 41, 0.7);
+        border-radius: 3px; padding: 2px 0; font-size: 9px; font-weight: 700; cursor: pointer;
+      }
+      .ph-btn.is-active { background: #8f6b20; color: #fff2c2; border-color: #f0d072; }
+    `;
+    document.head.appendChild(style);
+
+    const wrap = document.createElement('div');
+    wrap.id = 'perf-hud-wrap';
+    wrap.innerHTML = `
+      <div class="ph-top">
+        <span id="perf-fps-readout">-- FPS · -- ms</span>
+        <span id="perf-profile-badge">HIGH</span>
+      </div>
+      <div id="perf-gpu-label" title="">Detecting GPU…</div>
+      <div class="ph-modes">
+        <button class="ph-btn" data-mode="auto" type="button" tabindex="-1">Auto</button>
+        <button class="ph-btn" data-mode="high" type="button" tabindex="-1">High</button>
+        <button class="ph-btn" data-mode="optimized" type="button" tabindex="-1">Optimized</button>
+      </div>
+    `;
+    document.body.appendChild(wrap);
+
+    perfFpsEl = wrap.querySelector('#perf-fps-readout');
+    perfGpuEl = wrap.querySelector('#perf-gpu-label');
+    perfProfileEl = wrap.querySelector('#perf-profile-badge');
+    perfGpuEl.title = `${gpuProfile.getGPUInfo().name} (${gpuProfile.getGPUInfo().source})`;
+
+    wrap.querySelectorAll('.ph-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        blurActiveElement();
+        gpuProfile.setMode(btn.dataset.mode);
+      });
+    });
+    syncQualityUI();
+  })();
+
+  gpuProfile.onProfileChange(async () => {
+    const opt = gpuProfile.isOptimized();
+    ocean.setOptimized(opt);
+    cannons.setOptimized(opt);
+    syncQualityUI();
+    if (opt && renderer.compileAsync) {
+      try {
+        await renderer.compileAsync(scene, camera);
+      } catch {
+        // Non-fatal precompile fallback
+      }
+    }
+  });
 
   // Compact collapsible Ocean Lab tuning panel (wind, wave height, choppiness, roughness, foam, exposure, haze, 256/128 FFT)
   (function mountOceanTuningUI() {
@@ -299,6 +401,16 @@ async function init() {
     }
   });
 
+  // Precompile scene & ocean shaders in OPTIMIZED profile to eliminate first-frame/combat stutters
+  if (gpuProfile.isOptimized() && renderer.compileAsync) {
+    setLoadingLabel('PRECOMPILING SHADERS...');
+    try {
+      await renderer.compileAsync(scene, camera);
+    } catch (err) {
+      console.warn('[gpuProfile] compileAsync skipped:', err?.message || err);
+    }
+  }
+
   // 3. Stream 4-Tier Enemy Warship Fleet cleanly without blocking first frame!
   let enemies = null;
   const enemiesProxy = {
@@ -420,9 +532,17 @@ async function init() {
   };
   window.addEventListener('resize', onResize);
 
-  // Cache last written HUD text values to eliminate redundant DOM mutations per frame
+  // Cache last written HUD text & SVG attribute strings to eliminate redundant DOM mutations per frame
   const hudCache = {
     hpReadout: '',
+    hpDash: '',
+    hpLow: null,
+    furyDash: '',
+    dialTransform: '',
+    harborTransform: '',
+    portDash: '',
+    stbdDash: '',
+    wheelTransform: '',
     shipName: '',
     gold: '',
     kills: '',
@@ -432,7 +552,9 @@ async function init() {
     toastText: '',
     toastClass: '',
     toastHidden: true,
+    blips: Array.from({ length: MAX_COMPASS_BLIPS }, () => ({ vis: false, cx: '', cy: '', r: '', fill: '', stroke: '' })),
   };
+  const _shipDelta = new THREE.Vector3();
 
   let lastTime = performance.now();
   let elapsedTime = 0;
@@ -440,21 +562,27 @@ async function init() {
 
   renderer.setAnimationLoop(() => {
     const now = performance.now();
-    const delta = Math.min((now - lastTime) * 0.001, 0.05);
+    const rawDeltaMs = now - lastTime;
+    const delta = Math.min(rawDeltaMs * 0.001, 0.05);
     lastTime = now;
     elapsedTime += delta;
+
+    if (gpuProfile.recordFrame(rawDeltaMs, firstFrameRendered) && perfFpsEl) {
+      const st = gpuProfile.getStats();
+      perfFpsEl.textContent = `${st.fps} FPS · ${st.frameMs.toFixed(1)} ms`;
+    }
 
     gameState.update(delta);
 
     // Step player ship physics & pure camera delta-tracking (free 360° orbit + zoom anytime)
     const lanternFlicker = ship.update(elapsedTime, delta);
-    const shipDelta = ship.position.clone().sub(prevShipPos);
-    camera.position.add(shipDelta);
-    controls.target.add(shipDelta);
+    _shipDelta.subVectors(ship.position, prevShipPos);
+    camera.position.add(_shipDelta);
+    controls.target.add(_shipDelta);
     prevShipPos.copy(ship.position);
 
     if (gameState.state.mode === 'tutorial') {
-      gameState.recordTutorialSail(Math.hypot(shipDelta.x, shipDelta.z), delta, ship.hasMoveInput());
+      gameState.recordTutorialSail(Math.hypot(_shipDelta.x, _shipDelta.z), delta, ship.hasMoveInput());
     }
 
     // Smooth keyboard zoom (+/-) read cleanly from centralized input router
@@ -524,28 +652,44 @@ async function init() {
 
     const hpFrac = Math.max(0, Math.min(1, gameState.state.hp / Math.max(1, gameState.state.maxHp)));
     if (hpArcRing) {
-      const hpOffset = HP_ARC_CIRCUMFERENCE - HP_ARC_SWEEP * hpFrac;
-      hpArcRing.style.strokeDashoffset = hpOffset.toFixed(2);
-      hpArcRing.classList.toggle('is-low', hpFrac < 0.35);
+      const hpOffsetStr = (HP_ARC_CIRCUMFERENCE - HP_ARC_SWEEP * hpFrac).toFixed(2);
+      if (hudCache.hpDash !== hpOffsetStr) {
+        hudCache.hpDash = hpOffsetStr;
+        hpArcRing.style.strokeDashoffset = hpOffsetStr;
+      }
+      const isLow = hpFrac < 0.35;
+      if (hudCache.hpLow !== isLow) {
+        hudCache.hpLow = isLow;
+        hpArcRing.classList.toggle('is-low', isLow);
+      }
     }
 
     const furyFrac = Math.max(0, Math.min(1, (gameState.state.stormFury || 0) / 100));
     if (furyArcRing) {
-      const furyOffset = FURY_ARC_CIRCUMFERENCE - FURY_ARC_SWEEP * furyFrac;
-      furyArcRing.style.strokeDashoffset = furyOffset.toFixed(2);
+      const furyOffsetStr = (FURY_ARC_CIRCUMFERENCE - FURY_ARC_SWEEP * furyFrac).toFixed(2);
+      if (hudCache.furyDash !== furyOffsetStr) {
+        hudCache.furyDash = furyOffsetStr;
+        furyArcRing.style.strokeDashoffset = furyOffsetStr;
+      }
     }
 
     if (astrolabeDial) {
-      const dialDeg = (-shipBearing * 180) / Math.PI;
-      astrolabeDial.setAttribute('transform', `rotate(${dialDeg.toFixed(1)} 87 87)`);
+      const dialStr = `rotate(${((-shipBearing * 180) / Math.PI).toFixed(1)} 87 87)`;
+      if (hudCache.dialTransform !== dialStr) {
+        hudCache.dialTransform = dialStr;
+        astrolabeDial.setAttribute('transform', dialStr);
+      }
     }
 
     if (harborNeedleGroup) {
       const hDx = HARBOR_DOCK_POS.x - shipPos.x;
       const hDz = HARBOR_DOCK_POS.z - shipPos.z;
       const harborBearing = Math.atan2(hDx, -hDz);
-      const relHarborDeg = ((harborBearing - shipBearing) * 180) / Math.PI;
-      harborNeedleGroup.setAttribute('transform', `rotate(${relHarborDeg.toFixed(1)} 87 87)`);
+      const hStr = `rotate(${(((harborBearing - shipBearing) * 180) / Math.PI).toFixed(1)} 87 87)`;
+      if (hudCache.harborTransform !== hStr) {
+        hudCache.harborTransform = hStr;
+        harborNeedleGroup.setAttribute('transform', hStr);
+      }
     }
 
     if (enemyBlipPool.length > 0) {
@@ -553,8 +697,12 @@ async function init() {
       const count = Math.min(enemyBlipPool.length, blips.length);
       for (let i = 0; i < enemyBlipPool.length; i++) {
         const el = enemyBlipPool[i];
+        const bc = hudCache.blips[i];
         if (i >= count) {
-          if (el.style.display !== 'none') el.style.display = 'none';
+          if (bc.vis) {
+            bc.vis = false;
+            el.style.display = 'none';
+          }
           continue;
         }
         const b = blips[i];
@@ -563,22 +711,28 @@ async function init() {
         const dist = Math.hypot(dx, dz);
         const rel = Math.atan2(dx, -dz) - shipBearing;
         const rad = Math.min(41, (dist / 520) * 41);
-        const cx = 87 + Math.sin(rel) * rad;
-        const cy = 87 - Math.cos(rel) * rad;
+        const cxStr = (87 + Math.sin(rel) * rad).toFixed(1);
+        const cyStr = (87 - Math.cos(rel) * rad).toFixed(1);
+        const rStr = b.isBoss ? '4.2' : b.isLocked ? '3.7' : '2.8';
+        const fStr = b.isBoss ? '#ff2919' : '#ff5645';
+        const sKey = b.isLocked ? '#ffe28a|1.5' : b.isBoss ? '#d4af37|1.2' : '';
 
-        el.style.display = '';
-        el.setAttribute('cx', cx.toFixed(1));
-        el.setAttribute('cy', cy.toFixed(1));
-        el.setAttribute('r', b.isBoss ? '4.2' : b.isLocked ? '3.7' : '2.8');
-        el.setAttribute('fill', b.isBoss ? '#ff2919' : '#ff5645');
-        if (b.isLocked) {
-          el.setAttribute('stroke', '#ffe28a');
-          el.setAttribute('stroke-width', '1.5');
-        } else if (b.isBoss) {
-          el.setAttribute('stroke', '#d4af37');
-          el.setAttribute('stroke-width', '1.2');
-        } else {
-          el.removeAttribute('stroke');
+        if (!bc.vis) { bc.vis = true; el.style.display = ''; }
+        if (bc.cx !== cxStr) { bc.cx = cxStr; el.setAttribute('cx', cxStr); }
+        if (bc.cy !== cyStr) { bc.cy = cyStr; el.setAttribute('cy', cyStr); }
+        if (bc.r !== rStr) { bc.r = rStr; el.setAttribute('r', rStr); }
+        if (bc.fill !== fStr) { bc.fill = fStr; el.setAttribute('fill', fStr); }
+        if (bc.stroke !== sKey) {
+          bc.stroke = sKey;
+          if (b.isLocked) {
+            el.setAttribute('stroke', '#ffe28a');
+            el.setAttribute('stroke-width', '1.5');
+          } else if (b.isBoss) {
+            el.setAttribute('stroke', '#d4af37');
+            el.setAttribute('stroke-width', '1.2');
+          } else {
+            el.removeAttribute('stroke');
+          }
         }
       }
     }
@@ -621,16 +775,27 @@ async function init() {
     }
 
     if (helmWheelSvg) {
-      const wheelDeg = -ship.getRudderAngle() * 135;
-      helmWheelSvg.style.transform = `rotate(${wheelDeg.toFixed(1)}deg)`;
+      const wheelStr = `rotate(${(-ship.getRudderAngle() * 135).toFixed(1)}deg)`;
+      if (hudCache.wheelTransform !== wheelStr) {
+        hudCache.wheelTransform = wheelStr;
+        helmWheelSvg.style.transform = wheelStr;
+      }
     }
 
     const hud = getCannonHUDState();
     if (portReloadArc) {
-      portReloadArc.style.strokeDashoffset = (RELOAD_ARC_LENGTH * (1 - hud.portFraction)).toFixed(2);
+      const pStr = (RELOAD_ARC_LENGTH * (1 - hud.portFraction)).toFixed(2);
+      if (hudCache.portDash !== pStr) {
+        hudCache.portDash = pStr;
+        portReloadArc.style.strokeDashoffset = pStr;
+      }
     }
     if (starboardReloadArc) {
-      starboardReloadArc.style.strokeDashoffset = (RELOAD_ARC_LENGTH * (1 - hud.starboardFraction)).toFixed(2);
+      const sStr = (RELOAD_ARC_LENGTH * (1 - hud.starboardFraction)).toFixed(2);
+      if (hudCache.stbdDash !== sStr) {
+        hudCache.stbdDash = sStr;
+        starboardReloadArc.style.strokeDashoffset = sStr;
+      }
     }
     if (ammoEmblemBtn && ammoSubLabel) {
       const isHeated = hud.ammo === 'heated';

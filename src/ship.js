@@ -406,6 +406,8 @@ export async function loadShip(scene, initialOptions = {}) {
   let manualSteerInput = 0; // -1 starboard .. +1 port (from interactive helm wheel drag)
   let rudderAngle = 0;      // smoothed -1..+1 ratio synced to ship's wheel rotation
 
+  const _lanternPosArr = [];
+  const _lanternColArr = [];
   const shipController = {
     position: shipPivot.position,
     group: shipPivot,
@@ -510,8 +512,18 @@ export async function loadShip(scene, initialOptions = {}) {
       wakeHalfBeam,
       wakeHalfLen,
     }),
-    getLanternWorldPositions: () => currentVisual.lanterns.map((l) => l.worldPos),
-    getLanternColors: () => currentVisual.lanterns.map((l) => l.colorHex ?? 0xff841f),
+    getLanternWorldPositions: () => {
+      const ls = currentVisual.lanterns;
+      _lanternPosArr.length = ls.length;
+      for (let i = 0; i < ls.length; i++) _lanternPosArr[i] = ls[i].worldPos;
+      return _lanternPosArr;
+    },
+    getLanternColors: () => {
+      const ls = currentVisual.lanterns;
+      _lanternColArr.length = ls.length;
+      for (let i = 0; i < ls.length; i++) _lanternColArr[i] = ls[i].colorHex ?? 0xff841f;
+      return _lanternColArr;
+    },
     getSpeed: () => speed,
     update(elapsedTime, delta) {
       prevPos.copy(shipPivot.position);

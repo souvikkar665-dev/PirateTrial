@@ -274,6 +274,10 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
     return 'TIER I RAIDER';
   }
 
+  const _radarBlipsPool = [];
+  const _radarBlipsOut = [];
+  const _hullContactsPool = [];
+  const _hullContactsOut = [];
   return {
     enemies,
     checkProjectileHit,
@@ -309,7 +313,11 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       }
 
       if (!candidate) return null;
-      return {
+      const _radarBlipsPool = [];
+  const _radarBlipsOut = [];
+  const _hullContactsPool = [];
+  const _hullContactsOut = [];
+  return {
         id: candidate.id,
         name: candidate.def.name,
         tier: candidate.def.tier,
@@ -351,28 +359,46 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       out.sort((a, b) => (a.isLocked ? 1 : 0) - (b.isLocked ? 1 : 0));
       return out;
     },
-    getRadarBlips: () =>
-      enemies
-        .filter((e) => e.state === 'alive')
-        .map((e) => ({
-          x: e.pivot.position.x,
-          z: e.pivot.position.z,
-          isBoss: !!e.def.isBoss,
-          isLocked: e === lockedEnemy,
-        })),
-    getHullContacts: () =>
-      enemies
-        .filter((e) => e.state === 'alive' || e.state === 'sinking')
-        .map((e) => ({
-          x: e.pivot.position.x,
-          z: e.pivot.position.z,
-          halfBeam: Math.max(3.2, e.dimensions.beam * 0.46),
-          halfLen: Math.max(8.5, e.dimensions.length * 0.46),
-          fwdX: e.forward.x,
-          fwdZ: e.forward.z,
-          rightX: e.port.x,
-          rightZ: e.port.z,
-        })),
+    getRadarBlips: () => {
+      _radarBlipsOut.length = 0;
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (e.state !== 'alive') continue;
+        let obj = _radarBlipsPool[_radarBlipsOut.length];
+        if (!obj) {
+          obj = { x: 0, z: 0, isBoss: false, isLocked: false };
+          _radarBlipsPool[_radarBlipsOut.length] = obj;
+        }
+        obj.x = e.pivot.position.x;
+        obj.z = e.pivot.position.z;
+        obj.isBoss = !!e.def.isBoss;
+        obj.isLocked = e === lockedEnemy;
+        _radarBlipsOut.push(obj);
+      }
+      return _radarBlipsOut;
+    },
+    getHullContacts: () => {
+      _hullContactsOut.length = 0;
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (e.state !== 'alive' && e.state !== 'sinking') continue;
+        let obj = _hullContactsPool[_hullContactsOut.length];
+        if (!obj) {
+          obj = { x: 0, z: 0, halfBeam: 0, halfLen: 0, fwdX: 0, fwdZ: 1, rightX: 1, rightZ: 0 };
+          _hullContactsPool[_hullContactsOut.length] = obj;
+        }
+        obj.x = e.pivot.position.x;
+        obj.z = e.pivot.position.z;
+        obj.halfBeam = Math.max(3.2, e.dimensions.beam * 0.46);
+        obj.halfLen = Math.max(8.5, e.dimensions.length * 0.46);
+        obj.fwdX = e.forward.x;
+        obj.fwdZ = e.forward.z;
+        obj.rightX = e.port.x;
+        obj.rightZ = e.port.z;
+        _hullContactsOut.push(obj);
+      }
+      return _hullContactsOut;
+    },
     update(dt, elapsedTime, camera, playerShip, onPlayerDefeated) {
       latestElapsed = elapsedTime;
       const playerPos = playerShip.position;

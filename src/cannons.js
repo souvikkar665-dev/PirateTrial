@@ -493,6 +493,14 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     sparkBursts: [],
     smokePuffs: [],
     projectiles: [],
+    optimized: false,
+    flashPool: [],
+    smokePoolAdd: [],
+    smokePoolNorm: [],
+    sparkPoolAdd: [],
+    sparkPoolNorm: [],
+    sharedSparkMatAdd: null,
+    sharedSparkMatNorm: null,
     camOverride: {
       active: false,
       timer: 0,
@@ -534,20 +542,31 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     else s.ship.applyRecoilImpulse(0.0, -0.09);
 
     // 1. Volumetric orange-gold muzzle fireball (#ffaa33, bloom-boosted)
-    const fMat = new THREE.SpriteMaterial({
-      map: s.flashTex,
-      color: new THREE.Color(3.4, 2.1, 0.65),
-      transparent: true,
-      opacity: 0.96,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const fireball = new THREE.Sprite(fMat);
+    let fireball;
+    let fMat;
+    if (s.optimized && s.flashPool.length > 0) {
+      const slot = s.flashPool.pop();
+      fireball = slot.sprite;
+      fMat = slot.mat;
+      fMat.color.setRGB(3.4, 2.1, 0.65);
+      fMat.opacity = 0.96;
+      fireball.visible = true;
+    } else {
+      fMat = new THREE.SpriteMaterial({
+        map: s.flashTex,
+        color: new THREE.Color(3.4, 2.1, 0.65),
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      fireball = new THREE.Sprite(fMat);
+      fireball.renderOrder = 6;
+      s.scene.add(fireball);
+    }
     fireball.position.copy(muzzlePos).addScaledVector(fireDir, 0.95);
     fireball.scale.set(1.9, 1.9, 1);
-    fireball.renderOrder = 6;
-    s.scene.add(fireball);
-    s.muzzleFlashes.push({ sprite: fireball, mat: fMat, age: 0, maxAge: 0.135 });
+    s.muzzleFlashes.push({ sprite: fireball, mat: fMat, age: 0, maxAge: 0.135, pooled: s.optimized });
 
     // Pooled PointLight burst (intensity 48, distance 36, 95ms decay)
     const pool = s.flashLights[cannon.side];
@@ -555,12 +574,68 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     pool.light.intensity = 48.0;
     pool.age = 0;
 
-    // 2. 35 glowing black-powder sparks shooting out in a cone
+    // 2. 35 glowing black-powder sparks shooting out in a cone (pooled + shared material in OPTIMIZED)
     const spCount = 35;
-    const spPos = new Float32Array(spCount * 2 * 3);
-    const spCol = new Float32Array(spCount * 2 * 3);
-    const spAlpha = new Float32Array(spCount * 2);
-    const spData = [];
+    let spLines, spGeo, spMat, posAttr, colAttr, alphaAttr, spData;
+    if (s.optimized) {
+      if (!s.sharedSparkMatAdd) {
+        s.sharedSparkMatAdd = new THREE.LineBasicNodeMaterial({
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        s.sharedSparkMatAdd.fragmentNode = vec4(attribute('aColor', 'vec3'), attribute('aAlpha', 'float'));
+      }
+      if (s.sparkPoolAdd.length > 0) {
+        const slot = s.sparkPoolAdd.pop();
+        spLines = slot.lines; spGeo = slot.geo; spMat = slot.mat;
+        posAttr = slot.posAttr; colAttr = slot.colAttr; alphaAttr = slot.alphaAttr;
+        spData = slot.data;
+        spData.length = 0;
+        spLines.visible = true;
+      } else {
+        const cap = 40;
+        spGeo = new THREE.BufferGeometry();
+        posAttr = new THREE.BufferAttribute(new Float32Array(cap * 2 * 3), 3);
+        colAttr = new THREE.BufferAttribute(new Float32Array(cap * 2 * 3), 3);
+        alphaAttr = new THREE.BufferAttribute(new Float32Array(cap * 2), 1);
+        posAttr.setUsage(THREE.DynamicDrawUsage);
+        colAttr.setUsage(THREE.DynamicDrawUsage);
+        alphaAttr.setUsage(THREE.DynamicDrawUsage);
+        spGeo.setAttribute('position', posAttr);
+        spGeo.setAttribute('aColor', colAttr);
+        spGeo.setAttribute('aAlpha', alphaAttr);
+        spMat = s.sharedSparkMatAdd;
+        spLines = new THREE.LineSegments(spGeo, spMat);
+        spLines.frustumCulled = false;
+        spLines.renderOrder = 6;
+        s.scene.add(spLines);
+        spData = [];
+      }
+    } else {
+      spGeo = new THREE.BufferGeometry();
+      posAttr = new THREE.BufferAttribute(new Float32Array(spCount * 2 * 3), 3);
+      colAttr = new THREE.BufferAttribute(new Float32Array(spCount * 2 * 3), 3);
+      alphaAttr = new THREE.BufferAttribute(new Float32Array(spCount * 2), 1);
+      posAttr.setUsage(THREE.DynamicDrawUsage);
+      alphaAttr.setUsage(THREE.DynamicDrawUsage);
+      spGeo.setAttribute('position', posAttr);
+      spGeo.setAttribute('aColor', colAttr);
+      spGeo.setAttribute('aAlpha', alphaAttr);
+      spMat = new THREE.LineBasicNodeMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      spMat.fragmentNode = vec4(attribute('aColor', 'vec3'), attribute('aAlpha', 'float'));
+      spLines = new THREE.LineSegments(spGeo, spMat);
+      spLines.frustumCulled = false;
+      spLines.renderOrder = 6;
+      s.scene.add(spLines);
+      spData = [];
+    }
+    const spCol = colAttr.array;
+    const spAlpha = alphaAttr.array;
     for (let i = 0; i < spCount; i++) {
       const spreadX = (Math.random() - 0.5) * 0.65;
       const spreadY = (Math.random() - 0.35) * 0.55;
@@ -576,41 +651,35 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
       spAlpha[i * 2] = 1.0;
       spAlpha[i * 2 + 1] = 0.0;
     }
-    const spGeo = new THREE.BufferGeometry();
-    const posAttr = new THREE.BufferAttribute(spPos, 3);
-    const alphaAttr = new THREE.BufferAttribute(spAlpha, 1);
-    posAttr.setUsage(THREE.DynamicDrawUsage);
-    alphaAttr.setUsage(THREE.DynamicDrawUsage);
-    spGeo.setAttribute('position', posAttr);
-    spGeo.setAttribute('aColor', new THREE.BufferAttribute(spCol, 3));
-    spGeo.setAttribute('aAlpha', alphaAttr);
-    const spMat = new THREE.LineBasicNodeMaterial({
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    spMat.fragmentNode = vec4(attribute('aColor', 'vec3'), attribute('aAlpha', 'float'));
-    const spLines = new THREE.LineSegments(spGeo, spMat);
-    spLines.frustumCulled = false;
-    spLines.renderOrder = 6;
-    s.scene.add(spLines);
-    s.sparkBursts.push({ lines: spLines, geo: spGeo, mat: spMat, posAttr, alphaAttr, data: spData, age: 0, maxAge: 0.72 });
+    colAttr.needsUpdate = true;
+    spGeo.setDrawRange(0, spCount * 2);
+    s.sparkBursts.push({ lines: spLines, geo: spGeo, mat: spMat, posAttr, colAttr, alphaAttr, data: spData, age: 0, maxAge: 0.72, pooled: s.optimized, blend: 'add' });
 
     // 3. Billowing dark-grey gunpowder smoke sprites blasting out & drifting back over 3.0s
     for (let i = 0; i < 4; i++) {
-      const smMat = new THREE.SpriteMaterial({
-        map: s.smokeTex,
-        color: i === 0 ? 0x626a74 : 0x3f464e,
-        transparent: true,
-        opacity: 0.48,
-        depthWrite: false,
-      });
-      const sm = new THREE.Sprite(smMat);
+      let sm, smMat;
+      if (s.optimized && s.smokePoolNorm.length > 0) {
+        const slot = s.smokePoolNorm.pop();
+        sm = slot.sprite; smMat = slot.mat;
+        smMat.map = s.smokeTex;
+        smMat.color.setHex(i === 0 ? 0x626a74 : 0x3f464e);
+        smMat.opacity = 0.48;
+        sm.visible = true;
+      } else {
+        smMat = new THREE.SpriteMaterial({
+          map: s.smokeTex,
+          color: i === 0 ? 0x626a74 : 0x3f464e,
+          transparent: true,
+          opacity: 0.48,
+          depthWrite: false,
+        });
+        sm = new THREE.Sprite(smMat);
+        sm.renderOrder = 4;
+        s.scene.add(sm);
+      }
       sm.position.copy(muzzlePos).addScaledVector(fireDir, 0.9 + i * 0.65);
       const startSize = 1.4 + Math.random() * 1.1;
       sm.scale.set(startSize, startSize, 1);
-      sm.renderOrder = 4;
-      s.scene.add(sm);
       const outSpeed = (3.8 + Math.random() * 5.2) * (1.0 - i * 0.14);
       s.smokePuffs.push({
         sprite: sm,
@@ -623,6 +692,8 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
         startSize,
         endSize: startSize * (3.6 + Math.random() * 1.2),
         baseOpacity: 0.44 - i * 0.06,
+        pooled: s.optimized,
+        blend: 'norm',
       });
     }
 
@@ -949,6 +1020,9 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     setLocked: (locked) => {
       _state.locked = locked;
     },
+    setOptimized: (flag) => {
+      _state.optimized = !!flag;
+    },
     setCombatHooks: ({ onProjectileHitCheck, onVolleyFired } = {}) => {
       _state.onProjectileHitCheck = onProjectileHitCheck || null;
       _state.onVolleyFired = onVolleyFired || null;
@@ -1014,8 +1088,13 @@ export function updateCannons(dt, elapsedTime) {
     const f = s.muzzleFlashes[i];
     f.age += dt;
     if (f.age >= f.maxAge) {
-      s.scene.remove(f.sprite);
-      f.mat.dispose();
+      if (f.pooled) {
+        f.sprite.visible = false;
+        s.flashPool.push(f);
+      } else {
+        s.scene.remove(f.sprite);
+        f.mat.dispose();
+      }
       s.muzzleFlashes.splice(i, 1);
       continue;
     }
@@ -1030,9 +1109,15 @@ export function updateCannons(dt, elapsedTime) {
     const b = s.sparkBursts[i];
     b.age += dt;
     if (b.age >= b.maxAge) {
-      s.scene.remove(b.lines);
-      b.geo.dispose();
-      b.mat.dispose();
+      if (b.pooled) {
+        b.lines.visible = false;
+        if (b.blend === 'norm') s.sparkPoolNorm.push(b);
+        else s.sparkPoolAdd.push(b);
+      } else {
+        s.scene.remove(b.lines);
+        b.geo.dispose();
+        b.mat.dispose();
+      }
       s.sparkBursts.splice(i, 1);
       continue;
     }
@@ -1064,8 +1149,14 @@ export function updateCannons(dt, elapsedTime) {
     const sm = s.smokePuffs[i];
     sm.age += dt;
     if (sm.age >= sm.maxAge) {
-      s.scene.remove(sm.sprite);
-      sm.mat.dispose();
+      if (sm.pooled) {
+        sm.sprite.visible = false;
+        if (sm.blend === 'add') s.smokePoolAdd.push(sm);
+        else s.smokePoolNorm.push(sm);
+      } else {
+        s.scene.remove(sm.sprite);
+        sm.mat.dispose();
+      }
       s.smokePuffs.splice(i, 1);
       continue;
     }
@@ -1093,20 +1184,33 @@ export function updateCannons(dt, elapsedTime) {
     p.trailTimer -= dt;
     if (p.trailTimer <= 0) {
       p.trailTimer = p.ammo === 'heated' ? 0.025 : 0.045;
-      const tMat = new THREE.SpriteMaterial({
-        map: p.ammo === 'heated' ? s.flashTex : s.smokeTex,
-        color: p.ammo === 'heated' ? new THREE.Color(2.6, 1.2, 0.32) : 0x677078,
-        transparent: true,
-        opacity: p.ammo === 'heated' ? 0.68 : 0.28,
-        depthWrite: false,
-        blending: p.ammo === 'heated' ? THREE.AdditiveBlending : THREE.NormalBlending,
-      });
-      const ts = new THREE.Sprite(tMat);
+      const isHeated = p.ammo === 'heated';
+      const targetPool = isHeated ? s.smokePoolAdd : s.smokePoolNorm;
+      let ts, tMat;
+      if (s.optimized && targetPool.length > 0) {
+        const slot = targetPool.pop();
+        ts = slot.sprite; tMat = slot.mat;
+        tMat.map = isHeated ? s.flashTex : s.smokeTex;
+        if (isHeated) tMat.color.setRGB(2.6, 1.2, 0.32);
+        else tMat.color.setHex(0x677078);
+        tMat.opacity = isHeated ? 0.68 : 0.28;
+        ts.visible = true;
+      } else {
+        tMat = new THREE.SpriteMaterial({
+          map: isHeated ? s.flashTex : s.smokeTex,
+          color: isHeated ? new THREE.Color(2.6, 1.2, 0.32) : 0x677078,
+          transparent: true,
+          opacity: isHeated ? 0.68 : 0.28,
+          depthWrite: false,
+          blending: isHeated ? THREE.AdditiveBlending : THREE.NormalBlending,
+        });
+        ts = new THREE.Sprite(tMat);
+        ts.renderOrder = 4;
+        s.scene.add(ts);
+      }
       ts.position.copy(p.pos);
-      const sz = p.ammo === 'heated' ? 0.72 : 0.85;
+      const sz = isHeated ? 0.72 : 0.85;
       ts.scale.set(sz, sz, 1);
-      ts.renderOrder = 4;
-      s.scene.add(ts);
       s.smokePuffs.push({
         sprite: ts,
         mat: tMat,
@@ -1114,10 +1218,12 @@ export function updateCannons(dt, elapsedTime) {
         vy: 0.4 + Math.random() * 0.5,
         vz: (Math.random() - 0.5) * 0.8,
         age: 0,
-        maxAge: p.ammo === 'heated' ? 0.42 : 0.95,
+        maxAge: isHeated ? 0.42 : 0.95,
         startSize: sz,
-        endSize: sz * (p.ammo === 'heated' ? 1.8 : 2.6),
-        baseOpacity: p.ammo === 'heated' ? 0.65 : 0.26,
+        endSize: sz * (isHeated ? 1.8 : 2.6),
+        baseOpacity: isHeated ? 0.65 : 0.26,
+        pooled: s.optimized,
+        blend: isHeated ? 'add' : 'norm',
       });
     }
 

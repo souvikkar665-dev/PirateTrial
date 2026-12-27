@@ -65,6 +65,9 @@ export function createTargeting(enemies, gameState, getPlayerPos) {
         ghostFrac: 1,
         lastTier: '',
         lastDist: '',
+        lastTransform: '',
+        lastFillT: '',
+        lastGhostT: '',
       });
     }
   }
@@ -110,6 +113,9 @@ export function createTargeting(enemies, gameState, getPlayerPos) {
     name: '',
     dist: '',
     hpText: '',
+    fillT: '',
+    ghostT: '',
+    lockTransform: '',
   };
 
   const projTop = new THREE.Vector3();
@@ -178,8 +184,10 @@ export function createTargeting(enemies, gameState, getPlayerPos) {
             }
           }
 
-          if (hpFillEl) hpFillEl.style.transform = `scaleX(${hpFrac.toFixed(4)})`;
-          if (hpGhostEl) hpGhostEl.style.transform = `scaleX(${ghostFrac.toFixed(4)})`;
+          const fT = `scaleX(${hpFrac.toFixed(4)})`;
+          const gT = `scaleX(${ghostFrac.toFixed(4)})`;
+          if (hpFillEl && cache.fillT !== fT) { cache.fillT = fT; hpFillEl.style.transform = fT; }
+          if (hpGhostEl && cache.ghostT !== gT) { cache.ghostT = gT; hpGhostEl.style.transform = gT; }
         } else if (cache.visible) {
           cache.visible = false;
           trackedEnemyId = -1;
@@ -228,7 +236,8 @@ export function createTargeting(enemies, gameState, getPlayerPos) {
         slot.root.hidden = false;
         slot.root.classList.toggle('is-locked', t.isLocked);
         slot.root.classList.toggle('is-boss', t.isBoss);
-        slot.root.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        const rT = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        if (slot.lastTransform !== rT) { slot.lastTransform = rT; slot.root.style.transform = rT; }
 
         const tierStr = t.isBoss ? 'BOSS' : `T${t.tier}`;
         if (slot.lastTier !== tierStr) {
@@ -240,8 +249,10 @@ export function createTargeting(enemies, gameState, getPlayerPos) {
           slot.lastDist = distStr;
           slot.dist.textContent = distStr;
         }
-        slot.fill.style.transform = `scaleX(${hpFrac.toFixed(4)})`;
-        slot.ghost.style.transform = `scaleX(${slot.ghostFrac.toFixed(4)})`;
+        const fT = `scaleX(${hpFrac.toFixed(4)})`;
+        const gT = `scaleX(${slot.ghostFrac.toFixed(4)})`;
+        if (slot.lastFillT !== fT) { slot.lastFillT = fT; slot.fill.style.transform = fT; }
+        if (slot.lastGhostT !== gT) { slot.lastGhostT = gT; slot.ghost.style.transform = gT; }
 
         // Project rotating 3D-beveled brass & crimson diamond lock reticle onto hull center
         if (t.isLocked) {
@@ -252,7 +263,8 @@ export function createTargeting(enemies, gameState, getPlayerPos) {
             const hy = (-projHull.y * 0.5 + 0.5) * height;
             lockDiamond.hidden = false;
             lockDiamond.classList.toggle('is-boss', t.isBoss);
-            lockDiamond.style.transform = `translate3d(${hx.toFixed(1)}px, ${hy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+            const lT = `translate3d(${hx.toFixed(1)}px, ${hy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+            if (cache.lockTransform !== lT) { cache.lockTransform = lT; lockDiamond.style.transform = lT; }
             showedLockDiamond = true;
           }
         }

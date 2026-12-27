@@ -14,6 +14,7 @@ import {
   Fn,
   fract,
   hash,
+  If,
   instanceIndex,
   length,
   max,
@@ -29,9 +30,11 @@ import {
   smoothstep,
   sqrt,
   texture,
+  textureLevel,
   uint,
   uniform,
   uv,
+  Var,
   varying,
   vec2,
   vec3,
@@ -253,6 +256,7 @@ export function createShipWakeRibbon(scene, options = {}) {
   let totalArc = 0;
   let lastAnchorX = 0;
   let lastAnchorZ = 0;
+  let hasActiveWake = false;
 
   function reset() {
     initialized = false;
@@ -269,6 +273,7 @@ export function createShipWakeRibbon(scene, options = {}) {
     alphaAttr.needsUpdate = true;
     mesh.visible = false;
     sprayMesh.visible = false;
+    hasActiveWake = false;
   }
 
   function setDimensions(beam, halfLength) {
@@ -298,6 +303,12 @@ export function createShipWakeRibbon(scene, options = {}) {
     uShipRight.value.copy(right);
     uSpraySpeed.value = fwdSpd;
     sprayMesh.visible = fwdSpd > 1.25;
+
+    // Fast skip: when stopped with zero lingering wake nodes, avoid 114 FFT height lookups
+    if (initialized && wakeStrength <= 0.001 && !hasActiveWake) {
+      if (mesh.visible) mesh.visible = false;
+      return;
+    }
 
     if (!initialized || Math.hypot(sx - lastAnchorX, sz - lastAnchorZ) > 55) {
       for (let i = 0; i < WAKE_NODE_COUNT; i++) {
@@ -377,6 +388,7 @@ export function createShipWakeRibbon(scene, options = {}) {
       alphas[vi + 2] = tailFade;
     }
 
+    hasActiveWake = anyVisible;
     mesh.visible = anyVisible;
     if (anyVisible) {
       posAttr.needsUpdate = true;
@@ -486,7 +498,8 @@ const MAX_HULLS = 7;
  *  - Raindrop surface ripples near camera (< 65 m)
  */
 export function createOcean(sunDirection, options = {}) {
-  const { env = null, resolution = 256 } = options;
+  const { env = null, resolution = 256, optimized = false } = options;
+  let isOptimized = !!optimized;
 
   let fft = createOceanFFT({
     resolution,
@@ -549,8 +562,8 @@ export function createOcean(sunDirection, options = {}) {
 
   const geometry = buildAdaptiveOceanGeometry(216);
 
-  // Build material factory so switching FFT quality (256 <-> 128) cleanly rebinds textures
-  function buildOceanMaterial(activeFFT) {
+  // Build material factory so switching FFT quality or profile cleanly rebinds shader
+  function buildOceanMaterial(activeFFT, optFlag = isOptimized) {
     const [dTex0, dTex1, dTex2] = activeFFT.dispTextures;
     const [sTex0, sTex1, sTex2] = activeFFT.slopeTextures;
     const fTexA = activeFFT.foamTexA;
@@ -602,6 +615,7 @@ export function createOcean(sunDirection, options = {}) {
       const divD = s0.z.add(s1.z.mul(fade1)).add(s2.z.mul(fade2));
 
       // Raindrop expanding circular surface ripples near the camera (< 65 m)
+      // Branchless flat evaluation avoids warp divergence / register pressure on Intel Gen-12LP
       const rainNear = float(1.0).sub(smoothstep(float(14.0), float(65.0), camDist)).mul(uRainStrength);
       const rpUV1 = restXZ.mul(0.85);
       const cell1 = floor(rpUV1);
@@ -727,8 +741,20 @@ export function createOcean(sunDirection, options = {}) {
 
       // ── Phase 4: Persistent Jacobian Foam + Lacy Wind Streaks + Contact Foam ──
       const foamUV = restXZ.div(L0);
-      const foamSample = mix(texture(fTexA, foamUV), texture(fTexB, foamUV), uFoamPing);
-      const accumFoam = foamSample.r;
+      let accumFoam;
+      if (optFlag) {
+        // Visually identical fast path: fetch ONLY active ping-pong foam texture (uFoamPing is strictly 0 or 1)
+        const fRead = Var(vec4(0.0));
+        If(uFoamPing.greaterThan(float(0.5)), () => {
+          fRead.assign(textureLevel(fTexB, foamUV, float(0.0)));
+        }).Else(() => {
+          fRead.assign(textureLevel(fTexA, foamUV, float(0.0)));
+        });
+        accumFoam = fRead.r;
+      } else {
+        const foamSample = mix(texture(fTexA, foamUV), texture(fTexB, foamUV), uFoamPing);
+        accumFoam = foamSample.r;
+      }
       const liveFold = clamp(max(float(0.0), float(0.76).sub(min(vFold0, vFold1))), float(0.0), float(1.0));
 
       // Wind-stretched lacy breakup noise eliminating any flat white patches
@@ -794,7 +820,7 @@ export function createOcean(sunDirection, options = {}) {
     return mat;
   }
 
-  let material = buildOceanMaterial(fft);
+  let material = buildOceanMaterial(fft, isOptimized);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'FFTNightStormOcean';
   mesh.receiveShadow = false;
@@ -888,10 +914,19 @@ export function createOcean(sunDirection, options = {}) {
       if (renderer) await nextFFT.warmup(renderer, uTime.value);
       fft = nextFFT;
       _activeOceanFFT = nextFFT;
-      material = buildOceanMaterial(nextFFT);
+      material = buildOceanMaterial(nextFFT, isOptimized);
       mesh.material = material;
       oldMat.dispose();
       oldFFT.dispose();
+    },
+    setOptimized(flag) {
+      const next = !!flag;
+      if (next === isOptimized) return;
+      isOptimized = next;
+      const oldMat = material;
+      material = buildOceanMaterial(fft, isOptimized);
+      mesh.material = material;
+      oldMat.dispose();
     },
     async warmup(renderer, elapsedTime = 0) {
       await fft.warmup(renderer, elapsedTime);
