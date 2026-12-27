@@ -11,14 +11,14 @@ import {
 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { getWaveHeightAt } from './ocean.js';
+import { getWaveHeightAt, createShipWakeRibbon } from './ocean.js';
 import { loadEnhancedShip } from './shipEnhancer.js';
 import { TUTORIAL_SHIP_DEF } from './gameState.js';
 import { initInput, isHeld } from './input.js';
 import { safeLoadAsset, createFallbackShipGltf } from './safeLoad.js';
 
 const TUTORIAL_TARGET_LENGTH = 35;
-const GHOST_NAME_RE = /ghost|trail|ribbon|aura|spirit|vfx|effect|water/i;
+const GHOST_NAME_RE = /ghost|trail|ribbon|aura|spirit|vfx|effect|water|wake|flare|flashlight|beam|quad/i;
 
 /**
  * Returns true if a mesh or material on tutorial /ship.glb represents a
@@ -39,6 +39,7 @@ function isGhostOrRibbonMesh(obj) {
     const mName = (mat.name || '').toLowerCase();
     if (GHOST_NAME_RE.test(mName)) return true;
     if (mat.isMeshBasicMaterial) return true;
+    if (mat.blending === THREE.AdditiveBlending) return true;
 
     const c = mat.color;
     const em = mat.emissive;
@@ -375,6 +376,12 @@ export async function loadShip(scene, initialOptions = {}) {
   let wakeHalfLen = 10.5;
   let collisionRadius = 7.5;
 
+  const wakeRibbon = createShipWakeRibbon(scene, {
+    name: 'PlayerWakeRibbon',
+    beam: currentVisual.dimensions.beam,
+    halfLength: currentVisual.dimensions.length * 0.5,
+  });
+
   const syncHullMetrics = (vis, def) => {
     const len = vis.dimensions.length || def.length || 35;
     const beam = vis.dimensions.beam || len * 0.35;
@@ -383,6 +390,7 @@ export async function loadShip(scene, initialOptions = {}) {
     wakeHalfBeam = Math.max(3.2, beam * 0.44);
     wakeHalfLen = Math.max(7.6, len * 0.36);
     collisionRadius = Math.max(6.2, beam * 0.65);
+    wakeRibbon.setDimensions(beam, len * 0.5);
   };
   syncHullMetrics(currentVisual, currentDef);
 
@@ -457,6 +465,7 @@ export async function loadShip(scene, initialOptions = {}) {
       starboard.set(-port.x, 0, -port.z);
       prevPos.copy(shipPivot.position);
       deltaPos.set(0, 0, 0);
+      wakeRibbon.reset();
     },
     async swapToShip(shipDef) {
       const nextVisual = await loadEnhancedShip(shipDef, { isPlayer: true, sailTheme: 'player' });
@@ -605,6 +614,8 @@ export async function loadShip(scene, initialOptions = {}) {
 
       deltaPos.subVectors(shipPivot.position, prevPos);
       velocity.y = delta > 0 ? deltaPos.y / delta : 0;
+
+      wakeRibbon.update(elapsedTime, delta, shipPivot.position, forward, port, speed, maxSpd);
 
       if (currentVisual.uWindTime) {
         currentVisual.uWindTime.value = elapsedTime;

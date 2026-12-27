@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { getWaveHeightAt } from './ocean.js';
+import { getWaveHeightAt, createShipWakeRibbon } from './ocean.js';
 import { spawnOceanSplash } from './splash.js';
 import { loadEnhancedShip } from './shipEnhancer.js';
 import { ENEMY_TIERS, HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
@@ -22,39 +22,6 @@ const SPAWN_MANIFEST = [
   { tierIdx: 2, x: -315, z: 235, patrolRadius: 110, patrolAngle: 4.1 },
   { tierIdx: 3, x: 105, z: 385, patrolRadius: 130, patrolAngle: 5.0 },
 ];
-
-function createWakeQuad(width, length) {
-  const geo = new THREE.PlaneGeometry(width, length);
-  geo.rotateX(-Math.PI / 2);
-  const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 128;
-  const ctx = c.getContext('2d');
-  const g = ctx.createLinearGradient(0, 0, 0, 128);
-  g.addColorStop(0.0, 'rgba(205, 224, 238, 0.45)');
-  g.addColorStop(0.35, 'rgba(180, 206, 226, 0.24)');
-  g.addColorStop(1.0, 'rgba(140, 174, 200, 0.0)');
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.moveTo(22, 0);
-  ctx.lineTo(42, 0);
-  ctx.lineTo(62, 128);
-  ctx.lineTo(2, 128);
-  ctx.closePath();
-  ctx.fill();
-
-  const tex = new THREE.CanvasTexture(c);
-  const mat = new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    opacity: 0.65,
-    depthWrite: false,
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.set(0, 0.22, -length * 0.56);
-  mesh.renderOrder = 2;
-  return mesh;
-}
 
 /**
  * Spawns and manages all 4 tiers of patrolling enemy warships, their live
@@ -108,9 +75,6 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
     pivot.position.set(spec.x, 0, spec.z);
     pivot.add(visual.hullGroup);
 
-    const wake = createWakeQuad(Math.max(7, visual.dimensions.beam * 0.95), Math.max(22, visual.dimensions.length * 0.95));
-    pivot.add(wake);
-
     // Mount invisible muzzle anchors flush to enemy hull perimeter
     const portAnchors = visual.muzzleData.portTips.map((tip) => {
       const a = new THREE.Object3D();
@@ -129,6 +93,12 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
     const hpEl = null;
     const fillEl = null;
 
+    const wakeRibbon = createShipWakeRibbon(scene, {
+      name: `EnemyWake_${def.id}_${i}`,
+      beam: visual.dimensions.beam,
+      halfLength: visual.dimensions.length * 0.5,
+    });
+
     group.add(pivot);
 
     enemies.push({
@@ -137,7 +107,7 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       spec,
       pivot,
       hullGroup: visual.hullGroup,
-      wake,
+      wakeRibbon,
       lanterns: visual.lanterns,
       uWindTime: visual.uWindTime,
       uShipSpeed: visual.uShipSpeed,
@@ -190,7 +160,6 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       if (lastDamagedEnemy === enemy) lastDamagedEnemy = null;
       enemy.state = 'sinking';
       enemy.sinkTimer = 0;
-      enemy.wake.visible = false;
       gameState.recordKill(enemy.def);
       world.spawnSupplyCrateAt(enemy.pivot.position.x, enemy.pivot.position.z, true);
       if (hooks.onExplosion) {
@@ -406,13 +375,14 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
             e.pivot.position.set(e.spec.x, 0, e.spec.z);
             e.hullGroup.rotation.set(0, 0, 0);
             e.pivot.visible = true;
-            e.wake.visible = true;
+            e.wakeRibbon.reset();
           }
           continue;
         }
 
         if (e.state === 'sinking') {
           if (e.hpEl) e.hpEl.hidden = true;
+          e.wakeRibbon.update(elapsedTime, dt, e.pivot.position, e.forward, e.port, 0, e.def.maxSpeed);
           e.sinkTimer += dt;
           const t = Math.min(1, e.sinkTimer / 5.5);
           const wy = getWaveHeightAt(e.pivot.position.x, e.pivot.position.z, elapsedTime);
@@ -511,6 +481,8 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
         e.pivot.rotation.y = e.heading;
         e.hullGroup.rotation.x = e.curPitch;
         e.hullGroup.rotation.z = e.curRoll;
+
+        e.wakeRibbon.update(elapsedTime, dt, e.pivot.position, e.forward, e.port, e.speed, e.def.maxSpeed);
 
         // Drive live wind-billowing sails on enemy warships
         if (e.uWindTime) e.uWindTime.value = elapsedTime;
