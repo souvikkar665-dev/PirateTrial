@@ -1,23 +1,33 @@
 import { RenderPipeline } from 'three/webgpu';
-import { pass } from 'three/tsl';
+import { pass, uniform } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 
 /**
- * Lightweight filmic WebGPU RenderPipeline (Intel Iris Xe friendly):
- * scene pass + tuned specular bloom (threshold 0.88, strength 0.42) giving
- * rich sheen to wet wood, wave glints, lightning bolts, and swinging lanterns.
+ * Filmic WebGPU RenderPipeline (Intel Iris Xe friendly):
+ *  - Scene rendered into HDR linear buffer with ACESFilmicToneMapping applied
+ *    by WebGPURenderer's output transform (controlled via renderer.toneMappingExposure)
+ *  - Subtle bloom (threshold 1.05, strength 0.28, radius 0.42) so lightning bolts,
+ *    harbor lamps, and bright silver/gold water glints glow softly without washing
+ *    out the stormy night atmosphere.
  */
 export function createPostProcessing(renderer, scene, camera) {
   const renderPipeline = new RenderPipeline(renderer);
   const scenePass = pass(scene, camera);
   const scenePassColor = scenePass.getTextureNode('output');
 
-  const bloomPass = bloom(scenePassColor, 0.36, 0.45, 0.96);
-  renderPipeline.outputNode = scenePassColor.add(bloomPass);
+  const bloomPass = bloom(scenePassColor, 0.28, 0.42, 1.05);
+  const uBloomStrength = uniform(1.0);
+  renderPipeline.outputNode = scenePassColor.add(bloomPass.mul(uBloomStrength));
 
   return {
     renderPipeline,
     bloomPass,
+    setExposure(exp) {
+      renderer.toneMappingExposure = exp;
+    },
+    setBloomStrength(s) {
+      uBloomStrength.value = s;
+    },
     render() {
       renderPipeline.render();
     },

@@ -8,8 +8,13 @@ import {
   cos,
   cross,
   dot,
+  exp,
   float,
+  floor,
   Fn,
+  fract,
+  hash,
+  instanceIndex,
   length,
   max,
   min,
@@ -22,7 +27,9 @@ import {
   reflect,
   sin,
   smoothstep,
-  transformNormalToView,
+  sqrt,
+  texture,
+  uint,
   uniform,
   uv,
   varying,
@@ -30,59 +37,48 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-
-const OCEAN_SIZE = 1800;
-const OCEAN_SEGMENTS = 220;
-const GRID_CELL = OCEAN_SIZE / OCEAN_SEGMENTS;
+import { createOceanFFT, FFT_CASCADES } from './oceanFFT.js';
 
 /**
- * Directional Unreal Engine 5 storm wave spectrum (CPU + GPU synced):
- *  - 2 massive primary storm swells (wavelength 94–118 units, height 2.76–3.20 units)
- *  - 4 medium angled cross-waves (wavelength 26.5–46 units, height 0.82–1.24 units)
- * Total sum(k * steepness) ≈ 0.59 < 1.0 guarantees crisp trochoidal crests with
- * zero self-intersection or pinching across the entire storm sea.
+ * Compatibility metadata kept exported for external modules.
+ * All physical waves are now computed purely by the GPU Stockham FFT solver
+ * in `src/oceanFFT.js` (zero Gerstner fallback or secondary ocean!).
  */
 export const WAVE_COMPONENTS = [
-  // 2 Massive Primary Storm Swells (k = 2π/λ)
-  { dirX: 0.8988, dirZ: 0.4384, amp: 1.60, k: 0.05325, speed: 1.12, steepness: 2.00 }, // λ = 118m, H = 3.20m (26°)
-  { dirX: -0.3907, dirZ: 0.9205, amp: 1.38, k: 0.06684, speed: 1.28, steepness: 1.65 }, // λ = 94m,  H = 2.76m (113°)
-  // 4 Medium Angled Cross-Waves
-  { dirX: 0.9455, dirZ: -0.3256, amp: 0.62, k: 0.13659, speed: 1.76, steepness: 0.72 }, // λ = 46m,  H = 1.24m (-19°)
-  { dirX: 0.2756, dirZ: -0.9613, amp: 0.52, k: 0.16535, speed: 2.02, steepness: 0.58 }, // λ = 38m,  H = 1.04m (-74°)
-  { dirX: -0.7771, dirZ: -0.6293, amp: 0.44, k: 0.20268, speed: 2.34, steepness: 0.46 }, // λ = 31m,  H = 0.88m (-141°)
-  { dirX: 0.4695, dirZ: 0.8829, amp: 0.41, k: 0.23710, speed: 2.58, steepness: 0.36 }, // λ = 26.5m, H = 0.82m (62°)
+  { dirX: 0.905, dirZ: 0.425, amp: 1.55, k: 0.055, speed: 1.0, steepness: 0.85 },
+  { dirX: 0.465, dirZ: 0.885, amp: 0.95, k: 0.037, speed: 0.85, steepness: 0.65 },
 ];
 
-export const MAX_WAVE_AMP = WAVE_COMPONENTS.reduce((sum, w) => sum + w.amp, 0);
+export const MAX_WAVE_AMP = 4.65;
 
-const WAKE_NODE_COUNT = 22;
-const WAKE_MAX_AGE = 2.2;
-const WAKE_EMIT_INTERVAL = 0.105;
-const WAKE_SPREAD_RATE = 1.3;
-const WAKE_MAX_OPACITY = 0.30;
-const WAKE_ASH_COLOR = 0x63798a;
+// Live reference to active FFT ocean solver so exported sampleOceanHeight / getWaveHeightAt
+// query the non-blocking async GPU FFT height readback buffer seamlessly across the whole game.
+let _activeOceanFFT = null;
+
+export function sampleOceanHeight(x, z, _t = 0) {
+  if (!_activeOceanFFT) return 0;
+  return _activeOceanFFT.sampleHeight(x, z);
+}
+
+export const getWaveHeightAt = sampleOceanHeight;
 
 const smoothstepJS = (low, high, x) => {
   const t = Math.max(0, Math.min(1, (x - low) / Math.max(0.0001, high - low)));
   return t * t * (3 - 2 * t);
 };
 
-/**
- * Lightweight 22-node world-space curved seafoam wake ribbon shared by the player
- * ship and every active enemy warship.
- *  - Pinned at exact world (x, z) breadcrumbs (curves naturally when turning)
- *  - Vertical position tracks live Gerstner wave height (`y = waveHeight + 0.05`)
- *  - Width spreads smoothly (`spread += dt * 1.3`) as bubbles age out over 2.2s
- *  - Emission scales by live forward speed (`smoothstep(0.5, maxSpeed * 0.6, speed)`)
- *    and drops to 0 when stopped so existing foam dissolves completely in 2.2s
- *  - Muted stormy ash-silver tint (#63798a), fine cellular bubble breakup, capped <= 0.30 opacity
- */
+// ── Phase 5: Long Bright Churned Curved Wake Ribbons + Bow Wave & GPU Spray ──
+const WAKE_NODE_COUNT = 38;
+const WAKE_MAX_AGE = 6.2;
+const WAKE_EMIT_INTERVAL = 0.11;
+const WAKE_SPREAD_RATE = 1.65;
+const WAKE_MAX_OPACITY = 0.82;
+
 export function createShipWakeRibbon(scene, options = {}) {
-  let halfWidthBase = Math.max(1.8, (options.beam || 8) * 0.42);
-  let sternOffset = Math.max(4.5, (options.halfLength || 15) * 0.56);
+  let halfWidthBase = Math.max(2.6, (options.beam || 8) * 0.56);
+  let sternOffset = Math.max(4.0, (options.halfLength || 15) * 0.48);
   const maxAge = options.maxAge ?? WAKE_MAX_AGE;
 
-  // 3 vertices per cross-section (port, center, starboard) so wide trails conform to rolling wave crests
   const vertCount = WAKE_NODE_COUNT * 3;
   const positions = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
@@ -92,12 +88,8 @@ export function createShipWakeRibbon(scene, options = {}) {
   for (let i = 0; i < WAKE_NODE_COUNT - 1; i++) {
     const r0 = i * 3;
     const r1 = (i + 1) * 3;
-    // Left half strip (port -> center)
-    indices.push(r0, r1, r0 + 1);
-    indices.push(r0 + 1, r1, r1 + 1);
-    // Right half strip (center -> starboard)
-    indices.push(r0 + 1, r1 + 1, r0 + 2);
-    indices.push(r0 + 2, r1 + 1, r1 + 2);
+    indices.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1);
+    indices.push(r0 + 1, r1 + 1, r0 + 2, r0 + 2, r1 + 1, r1 + 2);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -114,42 +106,43 @@ export function createShipWakeRibbon(scene, options = {}) {
   geo.setIndex(indices);
 
   const uTime = uniform(0);
+  const uLightBoost = uniform(0);
+  const uFoamGain = uniform(1.0);
   const aWakeAlpha = attribute('aWakeAlpha', 'float');
   const vWakeAlpha = varying(aWakeAlpha, 'vWakeAlpha');
 
   const wakeFrag = Fn(() => {
     const wuv = uv();
-    const across = wuv.x; // 0 = port outer edge, 0.5 = centerline, 1 = starboard outer edge
-    const arcLen = wuv.y; // cumulative world-pinned trail coordinate
+    const across = wuv.x;
+    const arcLen = wuv.y;
 
-    // Feather outer edges to 0 + form natural dual turbulent wake ribbons behind hull
-    const outerFade = smoothstep(float(0.0), float(0.16), across)
-      .mul(float(1.0).sub(smoothstep(float(0.84), float(1.0), across)));
-    const twinDist = min(abs(across.sub(0.24)), abs(across.sub(0.76)));
-    const twinBands = float(1.0).sub(smoothstep(float(0.08), float(0.26), twinDist));
-    const centerLace = float(1.0).sub(smoothstep(float(0.0), float(0.36), abs(across.sub(0.5)))).mul(0.72);
-    const ribbonProfile = max(twinBands, centerLace).mul(outerFade);
+    // Outer edge feather + churning dual Kelvin ribbons + turbulent frothy centerline
+    const outerFade = smoothstep(float(0.0), float(0.15), across)
+      .mul(float(1.0).sub(smoothstep(float(0.85), float(1.0), across)));
+    const twinDist = min(abs(across.sub(0.22)), abs(across.sub(0.78)));
+    const twinBands = float(1.0).sub(smoothstep(float(0.06), float(0.27), twinDist));
+    const centerChurn = float(1.0).sub(smoothstep(float(0.0), float(0.42), abs(across.sub(0.5)))).mul(0.88);
+    const ribbonProfile = max(twinBands, centerChurn).mul(outerFade);
 
-    // Fine cellular bubble noise locked to world-space arc coordinate
-    const p1 = vec2(across.mul(5.2), arcLen.mul(0.28).add(uTime.mul(0.08)));
-    const p2 = vec2(across.mul(11.4).add(7.3), arcLen.mul(0.62).sub(uTime.mul(0.11)));
-    const fbm = mx_noise_float(p1).mul(0.5).add(0.5);
-    const cellA = mx_noise_float(p2);
-    const cellB = mx_noise_float(p2.mul(1.9).add(vec2(-4.1, 9.7)));
-    const bubbleA = float(1.0).sub(smoothstep(float(0.0), float(0.58), abs(cellA)));
-    const bubbleB = float(1.0).sub(smoothstep(float(0.0), float(0.52), abs(cellB)));
-    const foamBreakup = smoothstep(
-      float(0.14),
-      float(0.56),
-      fbm.mul(0.46).add(bubbleA.mul(0.32)).add(bubbleB.mul(0.22))
-    );
+    // Lacy wind-streaked cellular turbulence locked in world space along curved turn path
+    const p1 = vec2(across.mul(5.8), arcLen.mul(0.22).add(uTime.mul(0.06)));
+    const p2 = vec2(across.mul(14.5).add(3.7), arcLen.mul(0.55).sub(uTime.mul(0.10)));
+    const p3 = vec2(across.mul(24.0).sub(9.1), arcLen.mul(1.05).add(uTime.mul(0.14)));
+    const n1 = mx_noise_float(p1).mul(0.5).add(0.5);
+    const n2 = float(1.0).sub(smoothstep(float(0.0), float(0.55), abs(mx_noise_float(p2))));
+    const n3 = mx_noise_float(p3).mul(0.5).add(0.5);
+    const lace = smoothstep(float(0.18), float(0.68), n1.mul(0.42).add(n2.mul(0.38)).add(n3.mul(0.20)));
+
+    // Bright churned aerated seafoam reacting dramatically to lightning (Target Frames 3 & 4)
+    const baseCol = mix(color(0x7c8f9f), color(0xdde8f2), clamp(vWakeAlpha.mul(1.15).add(uLightBoost.mul(0.6)), 0.0, 1.0));
+    const litCol = baseCol.mul(float(0.58).add(uLightBoost.mul(1.65)));
 
     const alpha = clamp(
-      ribbonProfile.mul(foamBreakup).mul(vWakeAlpha).mul(float(WAKE_MAX_OPACITY)),
+      ribbonProfile.mul(lace).mul(vWakeAlpha).mul(float(WAKE_MAX_OPACITY)).mul(uFoamGain),
       0.0,
-      float(WAKE_MAX_OPACITY)
+      float(0.88)
     );
-    return vec4(color(WAKE_ASH_COLOR), alpha);
+    return vec4(litCol, alpha);
   });
 
   const mat = new THREE.MeshBasicNodeMaterial({
@@ -166,21 +159,93 @@ export function createShipWakeRibbon(scene, options = {}) {
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = options.name || 'WorldSpaceWakeRibbon';
   mesh.frustumCulled = false;
-  mesh.renderOrder = 2;
+  mesh.renderOrder = 3;
   mesh.visible = false;
   scene.add(mesh);
 
-  // Pre-allocate 22 breadcrumb nodes (index 0 = live stern head, index 21 = oldest tail)
+  // GPU instanced bow-wave spray & turbulent wake mist particles (pure vertex-animated!)
+  const SPRAY_COUNT = options.sprayCount ?? 180;
+  const sprayGeo = new THREE.PlaneGeometry(1, 1);
+  const uShipPos = uniform(new THREE.Vector3());
+  const uShipFwd = uniform(new THREE.Vector3(0, 0, 1));
+  const uShipRight = uniform(new THREE.Vector3(1, 0, 0));
+  const uSpraySpeed = uniform(0);
+  const uSprayHalfW = uniform(halfWidthBase);
+  const uSprayBowZ = uniform(sternOffset * 1.15);
+
+  const sIdx = instanceIndex;
+  const sRandA = hash(sIdx.add(uint(17)));
+  const sRandB = hash(sIdx.add(uint(991)));
+  const sRandC = hash(sIdx.add(uint(2411)));
+  const sRandD = hash(sIdx.add(uint(5197)));
+
+  const sLifePeriod = mix(float(0.65), float(1.45), sRandC);
+  const sAge = fract(uTime.div(sLifePeriod).add(sRandA));
+  const sAgeSec = sAge.mul(sLifePeriod);
+
+  // Alternate port/starboard bow spray shoulders bursting outward and trailing back
+  const sideSign = sRandB.greaterThan(0.5).select(float(1.0), float(-1.0));
+  const isBow = sRandD.greaterThan(0.28);
+  const emitForward = isBow.select(
+    uSprayBowZ.sub(sRandA.mul(uSprayBowZ.mul(0.55))),
+    uSprayBowZ.negate().mul(mix(float(0.65), float(1.25), sRandA))
+  );
+  const emitSide = isBow.select(
+    sideSign.mul(uSprayHalfW.mul(mix(float(0.32), float(0.88), sRandC))),
+    sideSign.mul(uSprayHalfW.mul(mix(float(0.15), float(1.10), sRandC)))
+  );
+
+  const speedFactor = clamp(uSpraySpeed.div(float(12.0)), float(0.0), float(1.4));
+  const outVel = sideSign.mul(mix(float(2.2), float(6.5), sRandB)).mul(speedFactor);
+  const upVel = isBow.select(mix(float(3.6), float(8.8), sRandD), mix(float(1.6), float(4.2), sRandD)).mul(speedFactor);
+  const aftDrift = mix(float(-2.0), float(-7.5), sRandA).mul(speedFactor);
+
+  const localOffX = emitSide.add(outVel.mul(sAgeSec));
+  const localOffY = upVel.mul(sAgeSec).sub(float(5.6).mul(sAgeSec).mul(sAgeSec)).add(0.4);
+  const localOffZ = emitForward.add(aftDrift.mul(sAgeSec));
+
+  const sprayCenter = uShipPos
+    .add(uShipRight.mul(localOffX))
+    .add(uShipFwd.mul(localOffZ))
+    .add(vec3(float(0.0), max(localOffY, float(-0.2)), float(0.0)));
+
+  const toCam = normalize(cameraPosition.sub(sprayCenter));
+  const camRight = normalize(cross(vec3(0.0, 1.0, 0.0), toCam).add(vec3(0.0001, 0.0, 0.0)));
+  const camUp = normalize(cross(toCam, camRight));
+  const pSize = mix(float(0.85), float(3.4), sAge).mul(mix(float(0.75), float(1.55), sRandC));
+
+  const sprayMat = new THREE.MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: true,
+  });
+  sprayMat.positionNode = sprayCenter
+    .add(camRight.mul(positionLocal.x.mul(pSize)))
+    .add(camUp.mul(positionLocal.y.mul(pSize)));
+
+  const sUV = uv().sub(0.5);
+  const sDist = length(sUV).mul(2.0);
+  const sMask = pow(max(float(1.0).sub(sDist), float(0.0001)), float(2.2));
+  const sFade = smoothstep(float(0.0), float(0.14), sAge).mul(float(1.0).sub(smoothstep(float(0.42), float(1.0), sAge)));
+  const sSpeedGate = smoothstep(float(1.2), float(6.0), uSpraySpeed);
+  const sprayLit = mix(color(0x889cab), color(0xe4effa), uLightBoost.mul(0.85)).mul(float(0.62).add(uLightBoost.mul(1.2)));
+  sprayMat.fragmentNode = vec4(
+    sprayLit,
+    clamp(sMask.mul(sFade).mul(sSpeedGate).mul(0.32).mul(uFoamGain), float(0.0), float(0.55))
+  );
+
+  const sprayMesh = new THREE.InstancedMesh(sprayGeo, sprayMat, SPRAY_COUNT);
+  sprayMesh.name = `${options.name || 'Wake'}_Spray`;
+  sprayMesh.frustumCulled = false;
+  sprayMesh.renderOrder = 4;
+  sprayMesh.visible = false;
+  scene.add(sprayMesh);
+
   const nodes = Array.from({ length: WAKE_NODE_COUNT }, () => ({
-    x: 0,
-    z: 0,
-    rx: 1,
-    rz: 0,
-    baseHalfW: halfWidthBase,
-    spread: 0,
-    age: maxAge + 1,
-    strength: 0,
-    arcDist: 0,
+    x: 0, z: 0, rx: 1, rz: 0,
+    baseHalfW: halfWidthBase, spread: 0,
+    age: maxAge + 1, strength: 0, arcDist: 0,
   }));
 
   let initialized = false;
@@ -203,40 +268,49 @@ export function createShipWakeRibbon(scene, options = {}) {
     }
     alphaAttr.needsUpdate = true;
     mesh.visible = false;
+    sprayMesh.visible = false;
   }
 
   function setDimensions(beam, halfLength) {
-    halfWidthBase = Math.max(1.8, (beam || 8) * 0.42);
-    sternOffset = Math.max(4.5, (halfLength || 15) * 0.56);
+    halfWidthBase = Math.max(2.6, (beam || 8) * 0.56);
+    sternOffset = Math.max(4.0, (halfLength || 15) * 0.48);
+    uSprayHalfW.value = halfWidthBase;
+    uSprayBowZ.value = Math.max(8.0, (halfLength || 15) * 0.88);
   }
 
   function update(elapsedTime, dt, shipPos, forward, right, currentSpeed, maxSpeed = 14) {
     uTime.value = elapsedTime;
     const stepDt = Math.min(Math.max(dt, 0), 0.1);
+    const fwdSpd = Math.max(0, currentSpeed);
     const sx = shipPos.x - forward.x * sternOffset;
     const sz = shipPos.z - forward.z * sternOffset;
-    const wakeStrength = smoothstepJS(0.5, Math.max(1.2, maxSpeed * 0.6), Math.max(0, currentSpeed));
+    const wakeStrength = smoothstepJS(0.45, Math.max(1.2, maxSpeed * 0.52), fwdSpd);
 
-    // Reset if uninitialized or after a sudden teleport / respawn jump
-    if (!initialized || Math.hypot(sx - lastAnchorX, sz - lastAnchorZ) > 45) {
+    // Sync global lightning & foam slider uniforms if available
+    if (_activeOceanFFT) {
+      uFoamGain.value = _activeOceanFFT.params._globalFoamGain ?? 1.0;
+      uLightBoost.value = _activeOceanFFT.params._globalLightning ?? 0.0;
+    }
+
+    // Update GPU spray shader uniforms
+    uShipPos.value.copy(shipPos);
+    uShipFwd.value.copy(forward);
+    uShipRight.value.copy(right);
+    uSpraySpeed.value = fwdSpd;
+    sprayMesh.visible = fwdSpd > 1.25;
+
+    if (!initialized || Math.hypot(sx - lastAnchorX, sz - lastAnchorZ) > 55) {
       for (let i = 0; i < WAKE_NODE_COUNT; i++) {
         const n = nodes[i];
-        n.x = sx;
-        n.z = sz;
-        n.rx = right.x;
-        n.rz = right.z;
-        n.baseHalfW = halfWidthBase;
-        n.spread = 0;
+        n.x = sx; n.z = sz; n.rx = right.x; n.rz = right.z;
+        n.baseHalfW = halfWidthBase; n.spread = 0;
         n.age = i === 0 && wakeStrength > 0.001 ? 0 : maxAge + 1;
         n.strength = i === 0 ? wakeStrength : 0;
         n.arcDist = 0;
       }
-      lastAnchorX = sx;
-      lastAnchorZ = sz;
-      initialized = true;
-      emitTimer = 0;
+      lastAnchorX = sx; lastAnchorZ = sz;
+      initialized = true; emitTimer = 0;
     } else {
-      // Advance age & widen existing world-space foam breadcrumbs
       for (let i = 0; i < WAKE_NODE_COUNT; i++) {
         const n = nodes[i];
         if (n.age <= maxAge) {
@@ -244,10 +318,9 @@ export function createShipWakeRibbon(scene, options = {}) {
           n.spread += stepDt * WAKE_SPREAD_RATE;
         }
       }
-
       const movedDist = Math.hypot(sx - lastAnchorX, sz - lastAnchorZ);
       emitTimer += stepDt;
-      const emitSpacing = Math.max(1.15, Math.min(3.2, halfWidthBase * 0.55));
+      const emitSpacing = Math.max(1.3, Math.min(3.5, halfWidthBase * 0.52));
       if (wakeStrength > 0.001 && (movedDist >= emitSpacing || emitTimer >= WAKE_EMIT_INTERVAL)) {
         totalArc += movedDist;
         const recycled = nodes.pop();
@@ -262,24 +335,13 @@ export function createShipWakeRibbon(scene, options = {}) {
         recycled.strength = prevAlive ? nodes[0].strength : 0;
         recycled.arcDist = Math.max(0, totalArc - movedDist);
         nodes.splice(1, 0, recycled);
-
-        lastAnchorX = sx;
-        lastAnchorZ = sz;
-        emitTimer = 0;
+        lastAnchorX = sx; lastAnchorZ = sz; emitTimer = 0;
       }
-
-      // Pin head node ONLY while moving; when stopped keep all existing nodes aging to 0 over 2.2s
       const head = nodes[0];
       if (wakeStrength > 0.001) {
-        head.x = sx;
-        head.z = sz;
-        head.rx = right.x;
-        head.rz = right.z;
-        head.baseHalfW = halfWidthBase;
-        head.spread = 0;
-        head.age = 0;
-        head.strength = wakeStrength;
-        head.arcDist = totalArc;
+        head.x = sx; head.z = sz; head.rx = right.x; head.rz = right.z;
+        head.baseHalfW = halfWidthBase; head.spread = 0;
+        head.age = 0; head.strength = wakeStrength; head.arcDist = totalArc;
       }
     }
 
@@ -287,24 +349,21 @@ export function createShipWakeRibbon(scene, options = {}) {
     for (let i = 0; i < WAKE_NODE_COUNT; i++) {
       const n = nodes[i];
       const life = Math.max(0, 1 - n.age / maxAge);
-      // Softly ramp in right behind stern (i=0) and dissolve completely to 0 by 2.2s
-      const headSoft = i === 0 ? 0.85 : 1.0;
-      const tailFade = Math.pow(life, 1.35) * headSoft * n.strength;
-      if (tailFade > 0.003) anyVisible = true;
+      const headSoft = i === 0 ? 0.90 : 1.0;
+      const tailFade = Math.pow(life, 1.15) * headSoft * n.strength;
+      if (tailFade > 0.004) anyVisible = true;
 
       const halfW = n.baseHalfW + n.spread;
-      const lx = n.x - n.rx * halfW;
-      const lz = n.z - n.rz * halfW;
-      const rxP = n.x + n.rx * halfW;
-      const rzP = n.z + n.rz * halfW;
+      const lx = n.x - n.rx * halfW, lz = n.z - n.rz * halfW;
+      const rxP = n.x + n.rx * halfW, rzP = n.z + n.rz * halfW;
 
-      const ly = getWaveHeightAt(lx, lz, elapsedTime) + 0.05;
-      const cy = getWaveHeightAt(n.x, n.z, elapsedTime) + 0.05;
-      const ry = getWaveHeightAt(rxP, rzP, elapsedTime) + 0.05;
+      const ly = sampleOceanHeight(lx, lz, elapsedTime) + 0.09;
+      const cy = sampleOceanHeight(n.x, n.z, elapsedTime) + 0.09;
+      const ry = sampleOceanHeight(rxP, rzP, elapsedTime) + 0.09;
 
       const vi = i * 3;
       const v3 = vi * 3;
-      positions[v3] = lx;     positions[v3 + 1] = ly; positions[v3 + 2] = lz;
+      positions[v3] = lx; positions[v3 + 1] = ly; positions[v3 + 2] = lz;
       positions[v3 + 3] = n.x; positions[v3 + 4] = cy; positions[v3 + 5] = n.z;
       positions[v3 + 6] = rxP; positions[v3 + 7] = ry; positions[v3 + 8] = rzP;
 
@@ -328,399 +387,516 @@ export function createShipWakeRibbon(scene, options = {}) {
 
   function dispose() {
     scene.remove(mesh);
+    scene.remove(sprayMesh);
     geo.dispose();
     mat.dispose();
+    sprayGeo.dispose();
+    sprayMat.dispose();
   }
 
-  return { mesh, update, reset, setDimensions, dispose };
-}
-
-const invSmoothstep = (low, high, x) => float(1.0).sub(smoothstep(low, high, x));
-
-// Precomputed 2D rotation helpers for non-harmonic capillary octaves (17°, -34°, 61°, -112°)
-const rot2 = (p, c, s) =>
-  vec2(p.x.mul(c).sub(p.y.mul(s)), p.x.mul(s).add(p.y.mul(c)));
-
-const ROT_17_C = 0.95630475596;
-const ROT_17_S = 0.29237170472;
-const ROT_M34_C = 0.82903757255;
-const ROT_M34_S = -0.55919290347;
-const ROT_61_C = 0.48480962024;
-const ROT_61_S = 0.87461970713;
-const ROT_M112_C = -0.37460659341;
-const ROT_M112_S = -0.92718385456;
-
-// Primary storm wind axis (26°) for wind-sheared crest foam
-const WIND_C = 0.89879404629;
-const WIND_S = 0.43837114678;
-
-function warpXZCPU(x, z, t) {
-  const wx = x + Math.sin(z * 0.013 + t * 0.15) * 5.8 + Math.cos(x * 0.010 - t * 0.10) * 3.7;
-  const wz = z + Math.cos(x * 0.012 - t * 0.14) * 5.8 + Math.sin(z * 0.011 + t * 0.11) * 3.7;
-  return [wx, wz];
+  return { mesh, sprayMesh, update, reset, setDimensions, dispose };
 }
 
 /**
- * World-space ocean vertical wave height sampled identically to the GPU vertex
- * displacement so ships, splashes, and floating props ride the rolling swells.
+ * Phase 2: Crack-free, seam-free exponential camera-following ocean grid:
+ *  - ~0.50 m vertex spacing right around the camera
+ *  - Smooth exponential expansion out to ±1,520 m (3,040 m × 3,040 m coverage)
+ *  - Zero T-junctions, zero cracks, zero overlapping seams, single draw call
  */
-export function sampleOceanHeight(x, z, t) {
-  const [wx, wz] = warpXZCPU(x, z, t);
-  let sx = wx;
-  let sz = wz;
-  for (let i = 0; i < WAVE_COMPONENTS.length; i++) {
-    const w = WAVE_COMPONENTS[i];
-    const phase = w.k * (w.dirX * wx + w.dirZ * wz) - w.speed * t;
-    const horiz = w.steepness * Math.cos(phase);
-    sx -= w.dirX * horiz;
-    sz -= w.dirZ * horiz;
+function buildAdaptiveOceanGeometry(segs = 216) {
+  const halfSeg = segs / 2;
+  const positions = new Float32Array((segs + 1) * (segs + 1) * 3);
+  const indices = new Uint32Array(segs * segs * 6);
+
+  const mapCoord = (idx) => {
+    const t = (idx - halfSeg) / halfSeg; // -1 .. +1
+    const s = Math.sign(t);
+    const a = Math.abs(t);
+    // Near camera dt = 1/108 => dx ≈ 0.50 m; far edge => 1520 m!
+    return s * (54.0 * a + 1466.0 * Math.pow(a, 3.8));
+  };
+
+  let p = 0;
+  for (let iz = 0; iz <= segs; iz++) {
+    const z = mapCoord(iz);
+    for (let ix = 0; ix <= segs; ix++) {
+      const x = mapCoord(ix);
+      positions[p++] = x;
+      positions[p++] = 0;
+      positions[p++] = z;
+    }
   }
 
-  let y = 0;
-  for (let i = 0; i < WAVE_COMPONENTS.length; i++) {
-    const w = WAVE_COMPONENTS[i];
-    const phase = w.k * (w.dirX * sx + w.dirZ * sz) - w.speed * t;
-    y += w.amp * Math.sin(phase);
+  let k = 0;
+  const row = segs + 1;
+  for (let iz = 0; iz < segs; iz++) {
+    for (let ix = 0; ix < segs; ix++) {
+      const a = iz * row + ix;
+      const b = a + 1;
+      const c = a + row;
+      const d = c + 1;
+      indices[k++] = a;
+      indices[k++] = c;
+      indices[k++] = b;
+      indices[k++] = b;
+      indices[k++] = c;
+      indices[k++] = d;
+    }
   }
-  return y;
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  return geo;
 }
 
-export const getWaveHeightAt = sampleOceanHeight;
+// GGX microfacet specular helper (single unified lighting path, zero clamping!)
+const ggxSpecular = (N, V, L, rough) => {
+  const NdotV = max(dot(N, V), float(0.001));
+  const NdotL = max(dot(N, L), float(0.0));
+  const H = normalize(L.add(V));
+  const NdotH = max(dot(N, H), float(0.0));
+  const VdotH = max(dot(V, H), float(0.0));
+
+  const a = rough.mul(rough);
+  const a2 = a.mul(a);
+  const denom = NdotH.mul(NdotH).mul(a2.sub(1.0)).add(1.0);
+  const D = a2.div(max(float(Math.PI).mul(denom).mul(denom), float(1e-5)));
+
+  const k = rough.add(1.0).mul(rough.add(1.0)).mul(0.125);
+  const G1v = NdotV.div(NdotV.mul(float(1.0).sub(k)).add(k));
+  const G1l = NdotL.div(NdotL.mul(float(1.0).sub(k)).add(k));
+
+  const F = float(0.02).add(float(0.98).mul(pow(max(float(1.0).sub(VdotH), float(0.0001)), float(5.0))));
+  return D.mul(G1v).mul(G1l).mul(F).div(max(float(4.0).mul(NdotV), float(0.001)));
+};
+
+const MAX_HARBOR_LAMPS = 5;
+const MAX_ISLANDS = 5;
+const MAX_HULLS = 7;
 
 /**
- * Unreal Engine 5 Storm Ocean Shader (220x220 WebGPU/TSL):
- *  - 2 massive primary storm swells + 4 medium angled cross-waves
- *  - 4 non-harmonic, domain-warped, anisotropically stretched capillary octaves
- *    rotated at 17°, -34°, 61°, -112° with per-octave distance anti-aliasing
- *    (eliminating repeating tiled / curly-carpet / waffle patterns)
- *  - Balanced stormy dark-navy & charcoal-ash (#050d18) + muted slate-ash crest SSS (#0d2030)
- *    strictly in tall upper crests (waveHeight > 0.65) at grazing angles
- *  - Physical Schlick Fresnel (F0=0.02, pow 5) + wet liquid gloss (roughness 0.065)
- *    with glare clamped <= 1.15 so enemy ship silhouettes remain crisp and readable
- *  - Subtle wind-sheared ash-silver breaking peak foam (crestFactor > 0.84, max 0.30 opacity);
- *    rigid ship-locked wake removed in favor of world-space curved breadcrumb ribbons
+ * Full Night-Storm GPU Stockham FFT Ocean (Phases 1–7):
+ *  - 3 non-overlapping cascades (257 m, 41 m, 7 m), 256×256 default (128 low toggle)
+ *  - Camera-following crack-free ~0.50 m near-field adaptive mesh
+ *  - Single consistent lighting path (MeshBasicNodeMaterial -> HDR linear -> ACES)
+ *  - Exact F0 = 0.02 Schlick Fresnel reflecting shared visible `env.sampleStormSky`
+ *  - GGX specular paths from moon/cloud-break, lightning, 3 ship lanterns & ALL 5 harbor lamps
+ *  - Persistent accumulated Jacobian foam + lacy wind streaks + rock/dock/hull contact foam
+ *  - Raindrop surface ripples near camera (< 65 m)
  */
-export function createOcean(sunDirection) {
+export function createOcean(sunDirection, options = {}) {
+  const { env = null, resolution = 256 } = options;
+
+  let fft = createOceanFFT({
+    resolution,
+    windSpeed: 20.0,
+    waveHeight: 1.0,
+    choppiness: 0.85,
+  });
+  _activeOceanFFT = fft;
+
   const uTime = uniform(0);
-  const uLightningBoost = uniform(0);
-  const uLightningDir = uniform(new THREE.Vector3(-0.35, 0.35, -0.85).normalize());
-  const uSunDir = uniform(sunDirection.clone().normalize());
-  const uFogColor = uniform(new THREE.Color(0x080d14));
   const uMeshSnapXZ = uniform(new THREE.Vector2(0, 0));
+  const uSunDir = uniform(sunDirection.clone().normalize());
+  const uLightningDir = uniform(new THREE.Vector3(-0.35, 0.45, -0.82).normalize());
+  const uLightningBoost = uniform(0);
+  const uFogColor = uniform(env ? env.baseFogColor.clone() : new THREE.Color(0x222b35));
+  const uFogDensity = uniform(env ? env.baseFogDensity : 0.0029);
 
-  const uShipPosXZ = uniform(new THREE.Vector2(0, 0));
-  const uShipForwardXZ = uniform(new THREE.Vector2(0, 1));
-  const uShipRightXZ = uniform(new THREE.Vector2(1, 0));
-  const uShipSpeed = uniform(0);
-  const uHullHalfBeam = uniform(4.1);
-  const uHullHalfLen = uniform(9.2);
+  // Tunable ocean sliders
+  const uBaseRoughness = uniform(0.115);
+  const uFoamGain = uniform(1.0);
+  const uRainStrength = uniform(1.0);
+  const uHazeMult = uniform(1.0);
 
-  const uLantern0 = uniform(new THREE.Vector3(0, 6, 12));
-  const uLantern1 = uniform(new THREE.Vector3(2.6, 8.5, 0.2));
-  const uLantern2 = uniform(new THREE.Vector3(0, 13, -16));
-  const uLanternCol0 = uniform(new THREE.Color(0xff841f));
-  const uLanternCol1 = uniform(new THREE.Color(0xff841f));
-  const uLanternCol2 = uniform(new THREE.Color(0xff841f));
+  fft.params._globalFoamGain = 1.0;
+  fft.params._globalLightning = 0.0;
+
+  // Player ship lanterns (3) + dynamic colors
+  const uLanternPos = [
+    uniform(new THREE.Vector3(0, 6, 12)),
+    uniform(new THREE.Vector3(2.6, 8.5, 0.2)),
+    uniform(new THREE.Vector3(0, 13, -16)),
+  ];
+  const uLanternCol = [
+    uniform(new THREE.Color(0xff9b38)),
+    uniform(new THREE.Color(0xff9b38)),
+    uniform(new THREE.Color(0xff9b38)),
+  ];
   const uLanternGlow = uniform(1.0);
 
-  const geometry = new THREE.PlaneGeometry(OCEAN_SIZE, OCEAN_SIZE, OCEAN_SEGMENTS, OCEAN_SEGMENTS);
-  geometry.rotateX(-Math.PI / 2);
+  // EVERY Harbor Dock lamp (arch beacon + 4 deck lanterns = 5 warm golden lamps!)
+  const uHarborLamps = Array.from({ length: MAX_HARBOR_LAMPS }, () =>
+    uniform(new THREE.Vector3(0, -1000, 0))
+  );
+  const uHarborCount = uniform(0);
 
-  const worldRestXZ = positionLocal.xz.add(uMeshSnapXZ);
+  // Island shoreline contours (x, z, radius, active) + dock rectangle (x, z, halfW, halfL)
+  const uIslands = Array.from({ length: MAX_ISLANDS }, () =>
+    uniform(new THREE.Vector4(0, 0, -100, 0))
+  );
+  const uDockRect = uniform(new THREE.Vector4(0, -184, 3.6, 28.0));
 
-  const evaluateGerstner = (xz, t) => {
-    const wx = xz.x
-      .add(sin(xz.y.mul(0.013).add(t.mul(0.15))).mul(5.8))
-      .add(cos(xz.x.mul(0.010).sub(t.mul(0.10))).mul(3.7));
-    const wz = xz.y
-      .add(cos(xz.x.mul(0.012).sub(t.mul(0.14))).mul(5.8))
-      .add(sin(xz.y.mul(0.011).add(t.mul(0.11))).mul(3.7));
-    const warpedXZ = vec2(wx, wz);
-
-    let dx = float(0);
-    let dy = float(0);
-    let dz = float(0);
-
-    let dXdX = float(1);
-    let dYdX = float(0);
-    let dZdX = float(0);
-
-    let dXdZ = float(0);
-    let dYdZ = float(0);
-    let dZdZ = float(1);
-
-    const localDist = length(positionLocal.xz);
-    const fade = invSmoothstep(float(290.0), float(840.0), localDist);
-
-    for (const w of WAVE_COMPONENTS) {
-      const dirX = float(w.dirX);
-      const dirZ = float(w.dirZ);
-      const amp = float(w.amp).mul(fade);
-      const k = float(w.k);
-      const steep = float(w.steepness).mul(fade);
-      const phase = k.mul(dirX.mul(warpedXZ.x).add(dirZ.mul(warpedXZ.y))).sub(float(w.speed).mul(t));
-
-      const s = sin(phase);
-      const c = cos(phase);
-
-      dx = dx.add(steep.mul(dirX).mul(c));
-      dy = dy.add(amp.mul(s));
-      dz = dz.add(steep.mul(dirZ).mul(c));
-
-      const khS = k.mul(steep).mul(s);
-      const kaC = k.mul(amp).mul(c);
-
-      dXdX = dXdX.sub(khS.mul(dirX).mul(dirX));
-      dXdZ = dXdZ.sub(khS.mul(dirX).mul(dirZ));
-      dZdX = dZdX.sub(khS.mul(dirZ).mul(dirX));
-      dZdZ = dZdZ.sub(khS.mul(dirZ).mul(dirZ));
-
-      dYdX = dYdX.add(kaC.mul(dirX));
-      dYdZ = dYdZ.add(kaC.mul(dirZ));
-    }
-
-    const tangentX = vec3(dXdX, dYdX, dZdX);
-    const tangentZ = vec3(dXdZ, dYdZ, dZdZ);
-    const normal = normalize(cross(tangentZ, tangentX));
-
-    return { offset: vec3(dx, dy, dz), normal, height: dy, fade };
-  };
-
-  const waveData = evaluateGerstner(worldRestXZ, uTime);
-  const vWaveNormal = varying(waveData.normal, 'vWaveNormal');
-  const vWaveHeight = varying(waveData.height, 'vWaveHeight');
-  const vWaveFade = varying(waveData.fade, 'vWaveFade');
-  const vWorldRestXZ = varying(worldRestXZ, 'vWorldRestXZ');
-
-  // 4 non-harmonic, domain-warped, anisotropically-stretched capillary ripple octaves
-  // scrolling at rotated angles (17°, -34°, 61°, -112°) with per-octave Nyquist distance fade
-  const evalCapillaryHeight = (p, warpOff, t, w0, w1, w2, w3) => {
-    const wp = p.add(warpOff);
-
-    // Anisotropic directional wavelets (elongated across wind so no square waffle/carpet appears!)
-    const uv0 = rot2(wp, ROT_17_C, ROT_17_S).mul(vec2(0.085, 0.165)).add(vec2(t.mul(0.38), t.mul(-0.11)));
-    const uv1 = rot2(wp, ROT_M34_C, ROT_M34_S).mul(vec2(0.185, 0.340)).add(vec2(t.mul(-0.52), t.mul(0.27)));
-    const uv2 = rot2(wp, ROT_61_C, ROT_61_S).mul(vec2(0.415, 0.720)).add(vec2(t.mul(0.76), t.mul(0.41)));
-    const uv3 = rot2(wp, ROT_M112_C, ROT_M112_S).mul(vec2(0.960, 1.620)).add(vec2(t.mul(-1.08), t.mul(-0.69)));
-
-    return mx_noise_float(uv0).mul(w0)
-      .add(mx_noise_float(uv1).mul(w1))
-      .add(mx_noise_float(uv2).mul(w2))
-      .add(mx_noise_float(uv3).mul(w3));
-  };
-
-  const perturbedWorldNormal = Fn(() => {
-    const baseN = normalize(vWaveNormal);
-    const camDist = length(positionWorld.sub(cameraPosition));
-
-    // Shared low-frequency domain warp breaking up any long-range linearity or tiling
-    const warpX = mx_noise_float(vWorldRestXZ.mul(0.032).add(vec2(uTime.mul(0.07), uTime.mul(-0.04))));
-    const warpZ = mx_noise_float(vWorldRestXZ.mul(0.029).add(vec2(17.3, -9.1)).add(vec2(uTime.mul(-0.05), uTime.mul(0.06))));
-    const warpOff = vec2(warpX, warpZ).mul(4.2);
-
-    // Wind-gust patchiness: glossy slick patches alternate naturally with ruffled liquid ripples
-    const gustPatch = smoothstep(
-      float(-0.35),
-      float(0.65),
-      mx_noise_float(vWorldRestXZ.mul(0.048).add(vec2(uTime.mul(0.09), uTime.mul(0.04))))
-    );
-
-    // Per-octave anti-aliased falloff (prevents distant waffle/carpet shimmer while staying crisp up close!)
-    const baseFade = float(0.22).add(vWaveFade.mul(0.78));
-    const w0 = float(0.38).mul(invSmoothstep(float(210.0), float(640.0), camDist)).mul(baseFade);
-    const w1 = float(0.30).mul(invSmoothstep(float(125.0), float(410.0), camDist)).mul(baseFade);
-    const w2 = float(0.21).mul(invSmoothstep(float(68.0), float(240.0), camDist)).mul(baseFade);
-    const w3 = float(0.14).mul(invSmoothstep(float(28.0), float(130.0), camDist)).mul(baseFade);
-
-    const eps = float(0.09);
-    const hC = evalCapillaryHeight(vWorldRestXZ, warpOff, uTime, w0, w1, w2, w3);
-    const hX = evalCapillaryHeight(vWorldRestXZ.add(vec2(eps, 0.0)), warpOff, uTime, w0, w1, w2, w3);
-    const hZ = evalCapillaryHeight(vWorldRestXZ.add(vec2(0.0, eps)), warpOff, uTime, w0, w1, w2, w3);
-
-    const gradX = hX.sub(hC).div(eps);
-    const gradZ = hZ.sub(hC).div(eps);
-
-    // Crisp organic liquid micro-facets (zero repeating waffle/carpet grid!)
-    const strength = mix(float(0.15), float(0.27), gustPatch).mul(
-      invSmoothstep(float(290.0), float(740.0), camDist)
-    );
-
-    return normalize(baseN.add(vec3(gradX.negate().mul(strength), 0.0, gradZ.negate().mul(strength))));
-  })();
-
-  // Open-ocean wind-sheared breaking peak foam only (muted ash-silver #63798a, capped <= 0.30).
-  // Rigid ship-locked V-wake removed — player & enemy hulls emit curved world-space ribbons.
-  const foamMask = Fn(() => {
-    const heightNorm = clamp(vWaveHeight.div(float(MAX_WAVE_AMP * 0.72)).mul(0.5).add(0.5), 0.0, 1.0);
-    const slopeFactor = clamp(float(1.0).sub(vWaveNormal.y).mul(2.8), 0.0, 1.0);
-    const crestFactor = clamp(heightNorm.mul(0.84).add(slopeFactor.mul(0.24)), 0.0, 1.0);
-
-    const windUV = rot2(vWorldRestXZ, WIND_C, WIND_S);
-    const nShearA = mx_noise_float(windUV.mul(vec2(0.09, 0.24)).add(vec2(uTime.mul(-0.22), uTime.mul(0.06)))).mul(0.5).add(0.5);
-    const nShearB = mx_noise_float(rot2(vWorldRestXZ, ROT_M34_C, ROT_M34_S).mul(vec2(0.32, 0.58)).add(vec2(uTime.mul(0.30), uTime.mul(-0.18)))).mul(0.5).add(0.5);
-    const nBreak = mx_noise_float(rot2(vWorldRestXZ, ROT_61_C, ROT_61_S).mul(1.18).add(vec2(uTime.mul(-0.42), uTime.mul(0.26)))).mul(0.5).add(0.5);
-    const windNoise = nShearA.mul(0.46).add(nShearB.mul(0.34)).add(nBreak.mul(0.20));
-
-    const peakGate = smoothstep(float(0.84), float(0.97), crestFactor.add(nShearA.sub(0.5).mul(0.11)));
-    const highContrastCap = smoothstep(float(0.48), float(0.82), windNoise);
-    const crestFoam = peakGate.mul(highContrastCap).mul(0.30);
-
-    const distFade = invSmoothstep(float(160.0), float(540.0), length(positionWorld.sub(cameraPosition)));
-    return clamp(crestFoam.mul(distFade), 0.0, 0.30);
-  })();
-
-  const horizonDist = length(positionWorld.xz.sub(cameraPosition.xz));
-  const horizonFade = smoothstep(float(270.0), float(740.0), horizonDist);
-
-  // ── Unreal Engine 5 Optical Water Shading ──
-  const viewDir = normalize(cameraPosition.sub(positionWorld));
-  const ndotv = clamp(dot(perturbedWorldNormal, viewDir), 0.0, 1.0);
-
-  // Physical Schlick Fresnel (water IOR 1.333 => F0 = 0.02, pow 5.0)
-  const schlickFresnel = float(0.02).add(
-    float(0.98).mul(pow(max(float(0.0001), float(1.0).sub(ndotv)), float(5.0)))
+  // Hull ellipses for contact foam around player + up to 6 enemy warships:
+  // pos=(x, z, halfBeam, halfLen), dir=(fwdX, fwdZ, rightX, rightZ)
+  const uHullPos = Array.from({ length: MAX_HULLS }, () =>
+    uniform(new THREE.Vector4(99999, 99999, 1, 1))
+  );
+  const uHullDir = Array.from({ length: MAX_HULLS }, () =>
+    uniform(new THREE.Vector4(0, 1, 1, 0))
   );
 
-  // Dark storm-navy & charcoal-ash (#050d18) troughs and muted stormy slate-ash (#0d2030) crests
-  const darkNavyAsh = color(0x050d18);
-  const deepOceanBody = color(0x081523);
-  const crestSlateAsh = color(0x0d2030);
-  const foamColor = color(WAKE_ASH_COLOR);
+  const geometry = buildAdaptiveOceanGeometry(216);
 
-  const downFaceDarken = clamp(perturbedWorldNormal.y.mul(0.65).add(0.35), 0.0, 1.0);
-  const waveDepthMix = clamp(vWaveHeight.div(float(MAX_WAVE_AMP * 0.65)).mul(0.5).add(0.5), 0.0, 1.0);
-  const waterBody = mix(darkNavyAsh, deepOceanBody, waveDepthMix.mul(downFaceDarken).mul(0.88));
+  // Build material factory so switching FFT quality (256 <-> 128) cleanly rebinds textures
+  function buildOceanMaterial(activeFFT) {
+    const [dTex0, dTex1, dTex2] = activeFFT.dispTextures;
+    const [sTex0, sTex1, sTex2] = activeFFT.slopeTextures;
+    const fTexA = activeFFT.foamTexA;
+    const fTexB = activeFFT.foamTexB;
+    const uFoamPing = activeFFT.uFoamPing;
 
-  // Subsurface scattering strictly inside tall upper wave crests (waveHeight > 0.65) at grazing angles
-  const backLightDir = normalize(mix(uSunDir, uLightningDir, clamp(uLightningBoost, 0.0, 1.0)));
-  const grazingView = pow(max(float(0.0001), float(1.0).sub(abs(viewDir.y))), float(1.8));
-  const sssBackAlign = pow(clamp(dot(viewDir.negate(), backLightDir), 0.0001, 1.0), float(2.4));
-  const tallCrestMask = smoothstep(float(0.65), float(2.45), vWaveHeight);
-  const sssMask = tallCrestMask
-    .mul(grazingView.mul(0.68).add(sssBackAlign.mul(0.78)))
-    .mul(float(0.68).add(uLightningBoost.mul(0.85)));
+    const L0 = float(FFT_CASCADES[0].length);
+    const L1 = float(FFT_CASCADES[1].length);
+    const L2 = float(FFT_CASCADES[2].length);
 
-  const waterWithSSS = mix(waterBody, crestSlateAsh, clamp(sssMask, 0.0, 0.78));
-  const waterWithFoam = mix(waterWithSSS, foamColor, foamMask);
-  const albedoNode = mix(waterWithFoam, uFogColor, horizonFade);
+    // Snap world coordinate to 0.50 m increments so near-camera vertices never swim
+    const worldRestXZ = positionLocal.xz.add(uMeshSnapXZ);
+    const distFromCam = length(positionLocal.xz);
+    const c1VertFade = float(1.0).sub(smoothstep(float(140.0), float(460.0), distFromCam));
+    const c2VertFade = float(1.0).sub(smoothstep(float(35.0), float(125.0), distFromCam));
+    const farCalm = float(1.0).sub(smoothstep(float(650.0), float(1420.0), distFromCam));
 
-  // Clean silver-ash storm cloud reflection scaled to 0.28 + clamped wet liquid specular (<= 1.15)
-  const reflDir = reflect(viewDir.negate(), perturbedWorldNormal);
-  const cloudReflectNoise = mx_noise_float(
-    reflDir.xz.div(max(abs(reflDir.y).add(0.22), float(0.22))).mul(1.45).add(vec2(uTime.mul(0.015), 0.0))
-  ).mul(0.5).add(0.5);
-  const horizonCloudTint = mix(color(0x070d16), color(0x1e2833), smoothstep(float(0.0), float(0.44), reflDir.y));
-  const silverAshClouds = mix(
-    horizonCloudTint,
-    color(0x36424f),
-    smoothstep(float(0.28), float(0.82), cloudReflectNoise).mul(0.48).mul(smoothstep(float(0.02), float(0.32), reflDir.y))
-  );
+    const disp0 = texture(dTex0, worldRestXZ.div(L0));
+    const disp1 = texture(dTex1, worldRestXZ.div(L1));
+    const disp2 = texture(dTex2, worldRestXZ.div(L2));
 
-  // Sharp liquid specular glints clamped strictly <= 1.15 for zero eye glare
-  const sunBreakSpec = min(pow(max(dot(reflDir, uSunDir), float(0.0001)), float(150.0)).mul(0.28), float(0.42));
-  const boltSpec = min(
-    pow(max(dot(reflDir, uLightningDir), float(0.0001)), float(56.0)).mul(uLightningBoost).mul(1.05),
-    float(1.15)
-  );
+    const totalDisp = disp0.xyz
+      .add(disp1.xyz.mul(c1VertFade))
+      .add(disp2.xyz.mul(c2VertFade))
+      .mul(farCalm);
 
-  // Rotated capillary breakup for delicate vertical shimmering lantern reflections
-  const shimmerBreak = smoothstep(
-    float(0.28),
-    float(0.86),
-    mx_noise_float(rot2(vWorldRestXZ, ROT_17_C, ROT_17_S).mul(vec2(0.85, 2.65)).add(vec2(uTime.mul(0.65), uTime.mul(-0.92)))).mul(0.5).add(0.5)
-  );
+    const vRestXZ = varying(worldRestXZ, 'vRestXZ');
+    const vWaveHeight = varying(totalDisp.y, 'vWaveHeight');
+    const vFold0 = varying(disp0.w, 'vFold0');
+    const vFold1 = varying(disp1.w, 'vFold1');
 
-  const lanternSpec = (lPos, lCol) => {
-    const toL = lPos.sub(positionWorld);
-    const d = length(toL);
-    const lDir = toL.div(max(d, float(0.001)));
-    const att = float(1.0).div(float(1.0).add(d.mul(d).mul(0.022)));
-    const sharp = pow(max(dot(reflDir, lDir), float(0.0001)), float(118.0));
-    const verticalTail = pow(max(dot(reflDir, lDir), float(0.0001)), float(34.0)).mul(0.06);
-    const raw = sharp.add(verticalTail).mul(att).mul(1.38).mul(float(0.38).add(shimmerBreak.mul(0.65)));
-    return lCol.mul(min(raw, float(0.58)));
-  };
+    const fragNode = Fn(() => {
+      const restXZ = vRestXZ;
+      const camVec = cameraPosition.sub(positionWorld);
+      const camDist = length(camVec);
+      const V = camVec.div(max(camDist, float(0.001)));
 
-  const clampedLanternGlint = min(
-    lanternSpec(uLantern0, uLanternCol0)
-      .add(lanternSpec(uLantern1, uLanternCol1))
-      .add(lanternSpec(uLantern2, uLanternCol2))
-      .mul(uLanternGlow),
-    vec3(0.68, 0.68, 0.68)
-  );
+      // Per-pixel mipmapped slope lookup across all 3 non-overlapping FFT cascades
+      const s0 = texture(sTex0, restXZ.div(L0));
+      const s1 = texture(sTex1, restXZ.div(L1));
+      const s2 = texture(sTex2, restXZ.div(L2));
 
-  // Comfortable stormy dark-navy & silver-ash Fresnel sky reflection (linear-space clamped)
-  const clampedSkyRefl = min(silverAshClouds.mul(0.28), vec3(0.034, 0.044, 0.058));
-  const stormReflection = clampedSkyRefl
-    .add(color(0x475c73).mul(sunBreakSpec))
-    .add(color(0x9bc0e6).mul(boltSpec.add(uLightningBoost.mul(0.16))))
-    .mul(float(0.30).add(schlickFresnel.mul(0.70)));
+      const fade1 = float(1.0).sub(smoothstep(float(280.0), float(900.0), camDist));
+      const fade2 = float(1.0).sub(smoothstep(float(68.0), float(240.0), camDist));
 
-  // Subtle dark storm-navy & charcoal-ash scatter so overhead waves stay clearly readable
-  const waterBaseEmit = mix(
-    vec3(0.0032, 0.0072, 0.0145),
-    vec3(0.010, 0.021, 0.034),
-    waveDepthMix.mul(downFaceDarken)
-  );
+      // Boost mid & fine cascade slopes slightly so golden/silver reflections shatter into crisp liquid ribbons
+      let hx = s0.x.add(s1.x.mul(fade1).mul(1.18)).add(s2.x.mul(fade2).mul(1.38));
+      let hz = s0.y.add(s1.y.mul(fade1).mul(1.18)).add(s2.y.mul(fade2).mul(1.38));
+      const divD = s0.z.add(s1.z.mul(fade1)).add(s2.z.mul(fade2));
 
-  // Muted stormy slate-ash (#0d2030) subsurface crest glow
-  const sssEmit = crestSlateAsh.mul(clamp(sssMask, 0.0, 0.78)).mul(0.82);
+      // Raindrop expanding circular surface ripples near the camera (< 65 m)
+      const rainNear = float(1.0).sub(smoothstep(float(14.0), float(65.0), camDist)).mul(uRainStrength);
+      const rpUV1 = restXZ.mul(0.85);
+      const cell1 = floor(rpUV1);
+      const f1 = fract(rpUV1).sub(0.5);
+      const rnd1 = hash(uint(cell1.x.mul(73.0).add(cell1.y.mul(179.0)).add(513.0).abs()));
+      const t1 = fract(uTime.mul(1.65).add(rnd1));
+      const d1 = length(f1);
+      const ring1 = sin(d1.sub(t1.mul(0.45)).mul(52.0))
+        .mul(smoothstep(float(0.0), float(0.06), d1))
+        .mul(float(1.0).sub(smoothstep(t1.mul(0.45).sub(0.05), t1.mul(0.45).add(0.04), d1)))
+        .mul(float(1.0).sub(t1));
+      const dir1 = f1.div(max(d1, float(0.001)));
 
-  // Subtle cool ash ambient bounce strictly for breaking crest foam
-  const foamAmbient = foamColor.mul(foamMask).mul(float(0.24).add(uLightningBoost.mul(0.20)));
+      const rpUV2 = restXZ.mul(1.42).add(vec2(17.3, -9.7));
+      const cell2 = floor(rpUV2);
+      const f2 = fract(rpUV2).sub(0.5);
+      const rnd2 = hash(uint(cell2.x.mul(131.0).add(cell2.y.mul(257.0)).add(919.0).abs()));
+      const t2 = fract(uTime.mul(2.05).add(rnd2));
+      const d2 = length(f2);
+      const ring2 = sin(d2.sub(t2.mul(0.45)).mul(58.0))
+        .mul(smoothstep(float(0.0), float(0.05), d2))
+        .mul(float(1.0).sub(smoothstep(t2.mul(0.45).sub(0.04), t2.mul(0.45).add(0.04), d2)))
+        .mul(float(1.0).sub(t2));
+      const dir2 = f2.div(max(d2, float(0.001)));
 
-  const emissiveNode = min(
-    waterBaseEmit.add(stormReflection).add(clampedLanternGlint).add(sssEmit)
-      .mul(float(1.0).sub(foamMask.mul(0.75)))
-      .add(foamAmbient),
-    vec3(1.15, 1.15, 1.15)
-  ).mul(float(1.0).sub(horizonFade));
+      const rippleSlope = dir1.mul(ring1).add(dir2.mul(ring2)).mul(rainNear).mul(0.22);
+      hx = hx.add(rippleSlope.x);
+      hz = hz.add(rippleSlope.y);
 
-  // Crisp wet liquid gloss (roughness 0.065 on open water, matte 0.88 on breaking foam)
-  const wetRoughness = mix(float(0.065), float(0.88), foamMask);
-  const roughnessNode = mix(wetRoughness, float(1.0), horizonFade);
-  // Dielectric liquid water
-  const metalnessNode = mix(mix(float(0.06), float(0.0), foamMask), float(0.0), horizonFade);
+      // Reconstruct world-space surface normal accounting for horizontal displacement divergence
+      const N = normalize(vec3(hx.negate(), max(float(0.35), float(1.0).add(divD)), hz.negate()));
+      const NdotV = clamp(dot(N, V), float(0.001), float(1.0));
 
-  const material = new THREE.MeshStandardNodeMaterial({
-    roughness: 0.065,
-    metalness: 0.06,
-    envMapIntensity: 0.28,
-  });
+      // Distance-based roughness ramp (Toksvig/anti-shimmer): 0.10–0.20 near -> smoother far
+      const distRoughLift = smoothstep(float(55.0), float(520.0), camDist).mul(0.13);
+      const specRough = clamp(uBaseRoughness.add(distRoughLift), float(0.07), float(0.38));
 
-  // In Three.js r188 WebGPU, material.envMapIntensity is ignored when material.envMap is unset
-  // (it falls back to scene.environmentIntensity, flooding glossy waves with ungraded sky.hdr!).
-  // Drive balanced stormy dark-navy & charcoal-ash directional cloud IBL scaled by 0.28 via envNode.
-  const baseReflDir = reflect(viewDir.negate(), normalize(vWaveNormal));
-  const envCloudNoise = mx_noise_float(
-    baseReflDir.xz.div(max(abs(baseReflDir.y).add(0.26), float(0.26))).mul(1.35).add(vec2(uTime.mul(0.012), 0.0))
-  ).mul(0.5).add(0.5);
-  const envBaseGrad = mix(
-    vec3(0.030, 0.054, 0.084),
-    vec3(0.145, 0.175, 0.212),
-    smoothstep(float(-0.10), float(0.48), baseReflDir.y)
-  );
-  const envCloudBreak = vec3(0.075, 0.095, 0.118)
-    .mul(smoothstep(float(0.30), float(0.82), envCloudNoise))
-    .mul(smoothstep(float(-0.02), float(0.34), baseReflDir.y));
-  material.envNode = envBaseGrad.add(envCloudBreak).mul(0.28);
+      // Physical Fresnel (F0 = 0.02, water IOR 1.333)
+      const F = float(0.02).add(
+        float(0.98).mul(pow(max(float(1.0).sub(NdotV), float(0.0001)), float(5.0)))
+      );
 
-  material.positionNode = positionLocal.add(waveData.offset);
-  material.normalNode = transformNormalToView(perturbedWorldNormal);
-  material.colorNode = albedoNode;
-  material.roughnessNode = roughnessNode;
-  material.metalnessNode = metalnessNode;
-  material.emissiveNode = emissiveNode;
+      // ── Single Consistent Reflection Path: reflect the EXACT SAME visible stormy HDR sky! ──
+      const reflDir = reflect(V.negate(), N);
+      const clampedRefl = normalize(vec3(reflDir.x, max(reflDir.y, float(0.01)), reflDir.z));
+      const skyReflection = env
+        ? env.sampleStormSky(clampedRefl)
+        : mix(uFogColor, color(0x465260), smoothstep(float(0.0), float(0.4), clampedRefl.y));
 
+      // ── Deep water body (near-black teal-grey) + thin-crest SSS + shallow shore see-through ──
+      const deepTealGrey = color(0x030a0d);
+      const midTealGrey = color(0x07151b);
+      const shallowTint = color(0x112a2c);
+      const sssColor = color(0x183d40);
+
+      const depthMix = clamp(vWaveHeight.div(float(3.8)).mul(0.5).add(0.5), float(0.0), float(1.0));
+      let waterBody = mix(deepTealGrey, midTealGrey, depthMix);
+
+      // Thin wave-crest subsurface scattering (backlit sea-green/slate translucency)
+      const mainLightDir = normalize(mix(uSunDir, uLightningDir, clamp(uLightningBoost, 0.0, 1.0)));
+      const backScatter = pow(max(dot(V.negate(), mainLightDir), float(0.0001)), float(2.2));
+      const thinCrest = smoothstep(float(0.35), float(2.4), vWaveHeight);
+      const sssMask = thinCrest.mul(backScatter.mul(0.85).add(pow(float(1.0).sub(NdotV), float(2.0)).mul(0.42)));
+      waterBody = mix(waterBody, sssColor, clamp(sssMask.mul(float(0.55).add(uLightningBoost.mul(0.65))), float(0.0), float(0.75)));
+
+      // Ambient sky bounce into water volume so troughs read dark stormy teal-grey, never pure black
+      const skyIrr = mix(uFogColor, color(0x283440), float(0.35)).mul(float(0.14).add(uLightningBoost.mul(0.24)));
+      waterBody = waterBody.add(skyIrr.mul(0.32));
+
+      // Shallow shoreline distance & contact foam (islands + harbor wooden pier + ship hulls)
+      let minShoreDist = float(999.0);
+      for (let i = 0; i < MAX_ISLANDS; i++) {
+        const isl = uIslands[i];
+        const dIsl = length(positionWorld.xz.sub(isl.xy)).sub(isl.z);
+        minShoreDist = min(minShoreDist, isl.w.greaterThan(0.5).select(dIsl, float(999.0)));
+      }
+
+      // Dock piling contact distance
+      const dDockXZ = abs(positionWorld.xz.sub(uDockRect.xy)).sub(uDockRect.zw);
+      const dockSDF = length(max(dDockXZ, vec2(0.0))).add(min(max(dDockXZ.x, dDockXZ.y), float(0.0)));
+      minShoreDist = min(minShoreDist, dockSDF);
+
+      // Subtle coastal see-through hint strictly in shallows near island beaches (< 14 m)
+      const shallowFactor = float(1.0).sub(smoothstep(float(-2.0), float(14.0), minShoreDist));
+      waterBody = mix(waterBody, shallowTint, shallowFactor.mul(0.58));
+
+      // ── Direct GGX Specular Highlights (NO clamping, NO double-counting!) ──
+      // 1. Moon / storm-cloud break (crisp silver sparkling glints matching Target Frames 4 & 5!)
+      const moonSpec = ggxSpecular(N, V, uSunDir, clamp(specRough.mul(0.92), float(0.08), float(0.32)));
+      const moonColor = color(0xd2e2f2).mul(2.85);
+      let directLight = moonColor.mul(moonSpec).mul(max(dot(N, uSunDir), float(0.0)).add(0.10));
+
+      // 2. Lightning bolt blazing across rough ocean & wake (Target Frame 3!)
+      const boltSpec = ggxSpecular(N, V, uLightningDir, clamp(specRough.mul(0.90), float(0.07), float(0.35)));
+      directLight = directLight.add(
+        color(0xd8eeff).mul(boltSpec).mul(uLightningBoost.mul(16.0))
+      );
+
+      // 3. Player ship swinging lanterns (3 dynamic point lights)
+      for (let i = 0; i < 3; i++) {
+        const toL = uLanternPos[i].sub(positionWorld);
+        const dL = length(toL);
+        const lDir = toL.div(max(dL, float(0.01)));
+        const att = float(1.0).div(float(1.0).add(dL.mul(dL).mul(0.010)));
+        const sp = ggxSpecular(N, V, lDir, specRough);
+        directLight = directLight.add(uLanternCol[i].mul(sp).mul(att).mul(uLanternGlow.mul(7.2)));
+      }
+
+      // 4. EVERY Harbor Dock lamp (arch beacon + all 4 deck lanterns -> crisp long broken golden path!)
+      for (let i = 0; i < MAX_HARBOR_LAMPS; i++) {
+        const toH = uHarborLamps[i].sub(positionWorld);
+        const dH = length(toH);
+        const hDir = toH.div(max(dH, float(0.01)));
+        const active = float(i).lessThan(uHarborCount).select(float(1.0), float(0.0));
+        const att = float(1.0).div(float(1.0).add(dH.mul(dH).mul(0.0032)));
+        const sp = ggxSpecular(N, V, hDir, clamp(specRough.mul(0.96), float(0.085), float(0.34)));
+        const lampIntensity = i === 0 ? float(18.0) : float(8.5);
+        directLight = directLight.add(color(0xffaa44).mul(sp).mul(att).mul(lampIntensity).mul(active));
+      }
+
+      // Combine Fresnel sky reflection + transmitted dark water body + direct GGX lights (ONE physical path)
+      let waterCol = mix(waterBody, skyReflection, F).add(directLight);
+
+      // ── Phase 4: Persistent Jacobian Foam + Lacy Wind Streaks + Contact Foam ──
+      const foamUV = restXZ.div(L0);
+      const foamSample = mix(texture(fTexA, foamUV), texture(fTexB, foamUV), uFoamPing);
+      const accumFoam = foamSample.r;
+      const liveFold = clamp(max(float(0.0), float(0.76).sub(min(vFold0, vFold1))), float(0.0), float(1.0));
+
+      // Wind-stretched lacy breakup noise eliminating any flat white patches
+      const windUV = vec2(
+        restXZ.x.mul(0.90).add(restXZ.y.mul(0.43)),
+        restXZ.x.mul(-0.43).add(restXZ.y.mul(0.90))
+      );
+      const streakA = mx_noise_float(windUV.mul(vec2(0.11, 0.42)).add(vec2(uTime.mul(-0.14), uTime.mul(0.04)))).mul(0.5).add(0.5);
+      const streakB = mx_noise_float(windUV.mul(vec2(0.38, 1.15)).add(vec2(uTime.mul(-0.26), uTime.mul(0.12)))).mul(0.5).add(0.5);
+      const laceBreak = smoothstep(float(0.28), float(0.78), streakA.mul(0.55).add(streakB.mul(0.45)));
+      const fineBubbles = smoothstep(float(0.32), float(0.84), mx_noise_float(restXZ.mul(1.9)).mul(0.5).add(0.5));
+
+      const crestFoam = max(accumFoam.mul(1.18), liveFold.mul(1.32))
+        .mul(laceBreak.mul(0.82).add(fineBubbles.mul(0.45)));
+
+      // Contact foam around rocks, islands & harbor wooden pier
+      const shoreFoam = float(1.0).sub(smoothstep(float(-0.5), float(7.5), minShoreDist))
+        .mul(smoothstep(float(0.22), float(0.72), streakB.mul(0.6).add(fineBubbles.mul(0.4))))
+        .mul(0.85);
+
+      // Contact foam hugging player & active enemy warship hulls
+      let hullFoam = float(0.0);
+      for (let i = 0; i < MAX_HULLS; i++) {
+        const hp = uHullPos[i];
+        const hd = uHullDir[i];
+        const rel = positionWorld.xz.sub(hp.xy);
+        const lx = dot(rel, hd.zw);
+        const lz = dot(rel, hd.xy);
+        const ellip = length(vec2(lx.div(max(hp.z, float(1.0))), lz.div(max(hp.w, float(1.0)))));
+        const band = smoothstep(float(0.72), float(0.95), ellip)
+          .mul(float(1.0).sub(smoothstep(float(1.02), float(1.58), ellip)));
+        hullFoam = max(hullFoam, band);
+      }
+      hullFoam = hullFoam.mul(smoothstep(float(0.24), float(0.74), streakA.mul(0.45).add(fineBubbles.mul(0.55)))).mul(0.88);
+
+      const foamDistFade = float(1.0).sub(smoothstep(float(280.0), float(760.0), camDist));
+      const totalFoam = clamp(
+        max(crestFoam, max(shoreFoam, hullFoam)).mul(uFoamGain).mul(foamDistFade),
+        float(0.0),
+        float(0.92)
+      );
+
+      // Physically lit aerated foam (dark moody grey in night shadow, blazing white in lightning/lamps!)
+      const foamAmbient = mix(uFogColor, color(0x6e8090), float(0.55)).mul(0.58);
+      const foamBolt = color(0xdceeff).mul(uLightningBoost.mul(2.15));
+      const foamSun = color(0x9fb4c8).mul(max(dot(N, uSunDir), float(0.0)).mul(0.45));
+      const foamColor = foamAmbient.add(foamBolt).add(foamSun);
+
+      waterCol = mix(waterCol, foamColor, totalFoam);
+
+      // Seamless exponential storm-grey horizon haze blending ocean directly into sky!
+      const fogD = camDist.mul(uFogDensity);
+      const hazeFactor = float(1.0).sub(exp(fogD.mul(fogD).negate()));
+      const finalCol = mix(waterCol, uFogColor, clamp(hazeFactor, float(0.0), float(1.0)));
+      return vec4(finalCol, float(1.0));
+    })();
+
+    const mat = new THREE.MeshBasicNodeMaterial({
+      toneMapped: true,
+    });
+    mat.positionNode = positionLocal.add(totalDisp);
+    mat.fragmentNode = fragNode;
+    return mat;
+  }
+
+  let material = buildOceanMaterial(fft);
   const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = 'SculptedStormOcean';
-  mesh.receiveShadow = true;
+  mesh.name = 'FFTNightStormOcean';
+  mesh.receiveShadow = false;
   mesh.castShadow = false;
   mesh.frustumCulled = false;
 
-  return {
+  const snapStep = 0.5;
+  const currentParams = {
+    windSpeed: 20.0,
+    waveHeight: 1.0,
+    choppiness: 0.85,
+    roughness: 0.115,
+    foam: 1.0,
+    exposure: 1.08,
+    haze: 1.0,
+    fftSize: resolution,
+  };
+
+  let _warmupPending = true;
+
+  const oceanAPI = {
     mesh,
-    material,
+    get material() {
+      return material;
+    },
+    get fft() {
+      return fft;
+    },
+    getParams: () => ({ ...currentParams }),
+    setParams(next = {}) {
+      if (next.windSpeed !== undefined) currentParams.windSpeed = next.windSpeed;
+      if (next.waveHeight !== undefined) currentParams.waveHeight = next.waveHeight;
+      if (next.choppiness !== undefined) currentParams.choppiness = next.choppiness;
+      if (next.roughness !== undefined) {
+        currentParams.roughness = next.roughness;
+        uBaseRoughness.value = next.roughness;
+      }
+      if (next.foam !== undefined) {
+        currentParams.foam = next.foam;
+        uFoamGain.value = next.foam;
+        fft.params._globalFoamGain = next.foam;
+      }
+      if (next.haze !== undefined) {
+        currentParams.haze = next.haze;
+        uHazeMult.value = next.haze;
+        if (env?.setHaze) env.setHaze(next.haze);
+      }
+      fft.setParams({
+        windSpeed: currentParams.windSpeed,
+        waveHeight: currentParams.waveHeight,
+        choppiness: currentParams.choppiness,
+      });
+    },
+    setObstacles(obs) {
+      if (!obs) return;
+      const list = obs.islands || [];
+      for (let i = 0; i < MAX_ISLANDS; i++) {
+        if (i < list.length) {
+          uIslands[i].value.set(list[i].x, list[i].z, list[i].radius, 1);
+        } else {
+          uIslands[i].value.set(0, 0, -100, 0);
+        }
+      }
+      if (obs.dockRect) {
+        uDockRect.value.set(obs.dockRect.x, obs.dockRect.z, obs.dockRect.halfW, obs.dockRect.halfL);
+      }
+    },
+    setHarborLamps(lamps) {
+      if (!lamps) return;
+      const count = Math.min(MAX_HARBOR_LAMPS, lamps.length);
+      uHarborCount.value = count;
+      for (let i = 0; i < MAX_HARBOR_LAMPS; i++) {
+        if (i < count) uHarborLamps[i].value.copy(lamps[i]);
+        else uHarborLamps[i].value.set(0, -1000, 0);
+      }
+    },
+    async setFFTResolution(newSize, renderer) {
+      const target = newSize === 128 ? 128 : 256;
+      if (target === fft.resolution) return;
+      currentParams.fftSize = target;
+      const oldFFT = fft;
+      const oldMat = material;
+      const nextFFT = createOceanFFT({
+        resolution: target,
+        windSpeed: currentParams.windSpeed,
+        waveHeight: currentParams.waveHeight,
+        choppiness: currentParams.choppiness,
+      });
+      nextFFT.params._globalFoamGain = currentParams.foam;
+      nextFFT.params._globalLightning = uLightningBoost.value;
+      if (renderer) await nextFFT.warmup(renderer, uTime.value);
+      fft = nextFFT;
+      _activeOceanFFT = nextFFT;
+      material = buildOceanMaterial(nextFFT);
+      mesh.material = material;
+      oldMat.dispose();
+      oldFFT.dispose();
+    },
+    async warmup(renderer, elapsedTime = 0) {
+      await fft.warmup(renderer, elapsedTime);
+      _warmupPending = false;
+    },
     update(
       elapsedTime,
       lightningStrength,
@@ -729,37 +905,75 @@ export function createOcean(sunDirection) {
       shipMotion,
       lanternPositions,
       lanternFlicker,
-      lanternColors = null
+      lanternColors = null,
+      extra = null
     ) {
+      const renderer = extra?.renderer ?? null;
+      const delta = extra?.delta ?? 0.016;
+      const camPos = extra?.cameraPosition ?? shipMotion?.position ?? null;
+
       uTime.value = elapsedTime;
       uLightningBoost.value = lightningStrength;
+      fft.params._globalLightning = lightningStrength;
       if (lightningPos) uLightningDir.value.copy(lightningPos).normalize();
       if (fogColor) uFogColor.value.copy(fogColor);
-      if (shipMotion) {
-        const snapX = Math.floor(shipMotion.position.x / GRID_CELL) * GRID_CELL;
-        const snapZ = Math.floor(shipMotion.position.z / GRID_CELL) * GRID_CELL;
+      if (env?.fog) uFogDensity.value = env.fog.density;
+
+      // Advance GPU Stockham FFT cascades + foam accumulation + async readback
+      if (renderer) {
+        if (_warmupPending) {
+          _warmupPending = false;
+        }
+        fft.dispatchAll(renderer, elapsedTime, delta);
+      }
+
+      if (camPos) {
+        const snapX = Math.floor(camPos.x / snapStep) * snapStep;
+        const snapZ = Math.floor(camPos.z / snapStep) * snapStep;
         mesh.position.set(snapX, 0, snapZ);
         uMeshSnapXZ.value.set(snapX, snapZ);
-
-        uShipPosXZ.value.set(shipMotion.position.x, shipMotion.position.z);
-        uShipForwardXZ.value.set(shipMotion.forward.x, shipMotion.forward.z);
-        uShipRightXZ.value.set(shipMotion.right.x, shipMotion.right.z);
-        uShipSpeed.value = shipMotion.speed;
-        if (shipMotion.wakeHalfBeam !== undefined) uHullHalfBeam.value = shipMotion.wakeHalfBeam;
-        if (shipMotion.wakeHalfLen !== undefined) uHullHalfLen.value = shipMotion.wakeHalfLen;
       }
+
+      // Hull contact foam slots: slot 0 = player ship, slots 1..6 = enemy warships
+      if (shipMotion) {
+        uHullPos[0].value.set(
+          shipMotion.position.x,
+          shipMotion.position.z,
+          shipMotion.wakeHalfBeam ?? 4.2,
+          shipMotion.wakeHalfLen ?? 12.0
+        );
+        uHullDir[0].value.set(
+          shipMotion.forward.x,
+          shipMotion.forward.z,
+          shipMotion.right.x,
+          shipMotion.right.z
+        );
+      }
+      const enemyHulls = extra?.enemyHulls || [];
+      for (let i = 1; i < MAX_HULLS; i++) {
+        const eh = enemyHulls[i - 1];
+        if (eh) {
+          uHullPos[i].value.set(eh.x, eh.z, eh.halfBeam, eh.halfLen);
+          uHullDir[i].value.set(eh.fwdX, eh.fwdZ, eh.rightX, eh.rightZ);
+        } else {
+          uHullPos[i].value.set(99999, 99999, 1, 1);
+        }
+      }
+
       if (lanternPositions && lanternPositions.length >= 3) {
-        uLantern0.value.copy(lanternPositions[0]);
-        uLantern1.value.copy(lanternPositions[1]);
-        uLantern2.value.copy(lanternPositions[2]);
+        uLanternPos[0].value.copy(lanternPositions[0]);
+        uLanternPos[1].value.copy(lanternPositions[1]);
+        uLanternPos[2].value.copy(lanternPositions[2]);
         uLanternGlow.value = lanternFlicker ?? 1.0;
       }
       if (lanternColors && lanternColors.length > 0) {
-        uLanternCol0.value.setHex(lanternColors[0 % lanternColors.length]);
-        uLanternCol1.value.setHex(lanternColors[1 % lanternColors.length]);
-        uLanternCol2.value.setHex(lanternColors[2 % lanternColors.length]);
+        for (let i = 0; i < 3; i++) {
+          uLanternCol[i].value.setHex(lanternColors[i % lanternColors.length]);
+        }
       }
     },
     sampleHeight: sampleOceanHeight,
   };
+
+  return oceanAPI;
 }

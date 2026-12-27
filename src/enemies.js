@@ -360,6 +360,19 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
           isBoss: !!e.def.isBoss,
           isLocked: e === lockedEnemy,
         })),
+    getHullContacts: () =>
+      enemies
+        .filter((e) => e.state === 'alive' || e.state === 'sinking')
+        .map((e) => ({
+          x: e.pivot.position.x,
+          z: e.pivot.position.z,
+          halfBeam: Math.max(3.2, e.dimensions.beam * 0.46),
+          halfLen: Math.max(8.5, e.dimensions.length * 0.46),
+          fwdX: e.forward.x,
+          fwdZ: e.forward.z,
+          rightX: e.port.x,
+          rightZ: e.port.z,
+        })),
     update(dt, elapsedTime, camera, playerShip, onPlayerDefeated) {
       latestElapsed = elapsedTime;
       const playerPos = playerShip.position;

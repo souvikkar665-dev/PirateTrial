@@ -94,7 +94,7 @@ async function init() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.3));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.04;
+  renderer.toneMappingExposure = 1.08;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
@@ -139,15 +139,99 @@ async function init() {
   setLoadingLabel('LOADING STORM SKY...');
   const env = await setupEnvironment(scene);
 
-  setLoadingLabel('SCULPTING OCEAN...');
-  const ocean = createOcean(env.sunDirection);
+  setLoadingLabel('SCULPTING FFT OCEAN...');
+  const ocean = createOcean(env.sunDirection, { env, resolution: 256 });
   scene.add(ocean.mesh);
+  await ocean.warmup(renderer, 0);
 
   setLoadingLabel('MOORING STARTER SHIP...');
   const ship = await loadShip(scene, { x: 0, z: 0, heading: Math.PI });
   const storm = createStorm(scene, env);
   const cannons = initCannons(scene, ship, camera, controls, storm.audioCtx, storm.masterCompressor);
   const postProcessing = createPostProcessing(renderer, scene, camera);
+
+  // Compact collapsible Ocean Lab tuning panel (wind, wave height, choppiness, roughness, foam, exposure, haze, 256/128 FFT)
+  (function mountOceanTuningUI() {
+    const style = document.createElement('style');
+    style.textContent = `
+      #ocean-lab-wrap { position: fixed; top: 14px; right: 16px; z-index: 45; font-family: var(--font-serif, 'Cinzel', serif); }
+      #ocean-lab-toggle {
+        background: rgba(14, 18, 24, 0.86); color: #e8cfa0; border: 1.5px solid #9d7b34;
+        padding: 5px 11px; border-radius: 4px; font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
+        cursor: pointer; backdrop-filter: blur(6px);
+      }
+      #ocean-lab-panel {
+        margin-top: 6px; width: 224px; padding: 10px 12px; border-radius: 5px;
+        background: rgba(10, 14, 20, 0.90); border: 1.5px solid #9d7b34; color: #e8d8b8;
+        box-shadow: 0 10px 28px rgba(0,0,0,0.75); backdrop-filter: blur(8px); font-size: 10px;
+      }
+      #ocean-lab-panel[hidden] { display: none; }
+      .ol-row { display: grid; grid-template-columns: 78px 1fr 34px; align-items: center; gap: 6px; margin-bottom: 6px; }
+      .ol-row input[type=range] { width: 100%; accent-color: #d4af37; cursor: pointer; }
+      .ol-val { text-align: right; color: #f3d78a; font-variant-numeric: tabular-nums; }
+      .ol-fft-row { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(212,175,55,0.28); }
+      .ol-qbtn {
+        background: rgba(34,26,16,0.9); color: #d8c290; border: 1px solid #7d6229; border-radius: 3px;
+        padding: 3px 8px; font-size: 9px; font-weight: 700; cursor: pointer;
+      }
+      .ol-qbtn.is-active { background: #8f6b20; color: #fff2c2; border-color: #f0d072; }
+    `;
+    document.head.appendChild(style);
+
+    const wrap = document.createElement('div');
+    wrap.id = 'ocean-lab-wrap';
+    wrap.innerHTML = `
+      <button id="ocean-lab-toggle" type="button" tabindex="-1">OCEAN LAB</button>
+      <div id="ocean-lab-panel" hidden></div>
+    `;
+    document.body.appendChild(wrap);
+
+    const toggle = wrap.querySelector('#ocean-lab-toggle');
+    const panel = wrap.querySelector('#ocean-lab-panel');
+    toggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      panel.hidden = !panel.hidden;
+    });
+
+    const p = ocean.getParams();
+    const specs = [
+      { key: 'windSpeed', label: 'Wind m/s', min: 5, max: 35, step: 0.5, val: p.windSpeed, fmt: (v) => v.toFixed(0) },
+      { key: 'waveHeight', label: 'Height', min: 0.3, max: 2.2, step: 0.05, val: p.waveHeight, fmt: (v) => v.toFixed(2) },
+      { key: 'choppiness', label: 'Chop', min: 0.0, max: 1.4, step: 0.05, val: p.choppiness, fmt: (v) => v.toFixed(2) },
+      { key: 'roughness', label: 'Rough', min: 0.05, max: 0.35, step: 0.01, val: p.roughness, fmt: (v) => v.toFixed(2) },
+      { key: 'foam', label: 'Foam', min: 0.0, max: 2.0, step: 0.05, val: p.foam, fmt: (v) => v.toFixed(2) },
+      { key: 'exposure', label: 'Exposure', min: 0.5, max: 1.8, step: 0.02, val: renderer.toneMappingExposure, fmt: (v) => v.toFixed(2) },
+      { key: 'haze', label: 'Haze', min: 0.2, max: 2.5, step: 0.05, val: p.haze, fmt: (v) => v.toFixed(2) },
+    ];
+    for (const s of specs) {
+      const row = document.createElement('div');
+      row.className = 'ol-row';
+      row.innerHTML = `<span>${s.label}</span><input type="range" tabindex="-1" min="${s.min}" max="${s.max}" step="${s.step}" value="${s.val}"><span class="ol-val">${s.fmt(s.val)}</span>`;
+      const input = row.querySelector('input');
+      const valEl = row.querySelector('.ol-val');
+      input.addEventListener('input', () => {
+        const num = parseFloat(input.value);
+        valEl.textContent = s.fmt(num);
+        if (s.key === 'exposure') postProcessing.setExposure(num);
+        else ocean.setParams({ [s.key]: num });
+      });
+      panel.appendChild(row);
+    }
+
+    const qRow = document.createElement('div');
+    qRow.className = 'ol-fft-row';
+    qRow.innerHTML = `<span>FFT Size</span><div><button class="ol-qbtn is-active" data-n="256" type="button" tabindex="-1">256 High</button> <button class="ol-qbtn" data-n="128" type="button" tabindex="-1">128 Low</button></div>`;
+    qRow.querySelectorAll('.ol-qbtn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        blurActiveElement();
+        const sz = parseInt(btn.dataset.n, 10);
+        qRow.querySelectorAll('.ol-qbtn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        await ocean.setFFTResolution(sz, renderer);
+      });
+    });
+    panel.appendChild(qRow);
+  })();
 
   // Interactive click/drag steering on the bottom-right Carved Mahogany & Brass Ship's Helm
   let wheelDragging = false;
@@ -199,6 +283,8 @@ async function init() {
     onBarrelExplosion: (pos) => cannons.spawnExternalBurst(pos, 1.85, 0, true),
   });
   ship.setCollisionResolver(world.resolveIslandCollision);
+  ocean.setObstacles(world.getOceanObstacles());
+  ocean.setHarborLamps(world.getHarborLampPositions());
   ship.setOnRockImpactCallback((impactPos, impactSpeed) => {
     cannons.spawnDebrisBurst(impactPos, 'wood');
     storm.playRockCrunch(impactSpeed);
@@ -423,7 +509,13 @@ async function init() {
       motion,
       lanternPositions,
       lanternFlicker,
-      lanternColors
+      lanternColors,
+      {
+        renderer,
+        delta,
+        cameraPosition: camera.position,
+        enemyHulls: enemies ? enemies.getHullContacts() : [],
+      }
     );
 
     // ── Sync 3D-Shaded Bottom Medallion, Astrolabe Compass & Carved Oak Helm ──

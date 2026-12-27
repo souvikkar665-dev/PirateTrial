@@ -29,13 +29,13 @@ import {
   vec4,
 } from 'three/tsl';
 
-export const BASE_ENV_INTENSITY = 0.20;
-export const BASE_BG_EXPOSURE = 0.065;
-export const BASE_FOG_COLOR = 0x080d14;
-export const BASE_FOG_DENSITY = 0.0044;
+export const BASE_ENV_INTENSITY = 0.28;
+export const BASE_BG_EXPOSURE = 0.11;
+export const BASE_FOG_COLOR = 0x1e2731; // Brooding grey storm horizon (NOT pure black, NOT milky)
+export const BASE_FOG_DENSITY = 0.0033;
 
-// Angled behind/side of the ship to carve a crisp rim highlight on dark sails, masts & wet hull
-export const SUN_DIRECTION = new THREE.Vector3(-0.48, 0.62, -0.62).normalize();
+// Angled behind/side of the ship for crisp moon/storm-break silver glints & dramatic rim highlights
+export const SUN_DIRECTION = new THREE.Vector3(-0.46, 0.34, -0.82).normalize();
 
 const invSmoothstep = (low, high, x) => float(1.0).sub(smoothstep(low, high, x));
 
@@ -305,50 +305,79 @@ export async function setupEnvironment(scene) {
   scene.environmentIntensity = BASE_ENV_INTENSITY;
   scene.background = envTexture;
 
+  const uTime = uniform(0);
   const uBgExposure = uniform(BASE_BG_EXPOSURE);
   const uLightningStrength = uniform(0);
   const uLightningDir = uniform(new THREE.Vector3(-0.35, 0.35, -0.85).normalize());
   const uFogColor = uniform(new THREE.Color(BASE_FOG_COLOR));
+  const uHaze = uniform(1.0);
 
-  // Custom TSL storm grading of real photographic /sky.hdr
-  const gradedSkyNode = Fn(() => {
-    const dir = normalize(positionWorldDirection);
+  /**
+   * Shared stormy HDR sky evaluator used by BOTH `scene.backgroundNode` AND
+   * `ocean.js` reflections so the water ALWAYS reflects the exact same visible
+   * moving grey storm clouds, single brighter break, lightning glow & hazy horizon.
+   */
+  const sampleStormSky = (dirNode) => {
+    const dir = normalize(dirNode);
     const rawHDR = texture(envTexture, equirectUV(dir)).rgb;
 
-    // 1. Dark storm exposure compression (0.065 base, spiked during lightning strikes)
+    // 1. Real photographic /sky.hdr base graded into cool night-storm slate grey
     const exposed = rawHDR.mul(uBgExposure);
-
-    // 2. Heavy desaturation (mix luminance -> color at 0.18) eliminating any morning blue look
     const lum = dot(exposed, vec3(0.2126, 0.7152, 0.0722));
-    const desaturated = mix(vec3(lum), exposed, float(0.18));
+    const desat = mix(vec3(lum), exposed, float(0.16));
+    const hdrBase = pow(max(desat.mul(vec3(0.84, 0.90, 0.99)), vec3(0.0001)), vec3(1.18));
 
-    // 3. Ominous cold storm slate-charcoal tint + contrast curve keeping every cloud billow visible
-    const tinted = desaturated.mul(vec3(0.65, 0.78, 0.95));
-    const contrasted = pow(max(tinted, vec3(0.0001)), vec3(1.25));
+    // 2. Two animated grey storm-cloud decks rolling downwind over the sky dome
+    const domeElev = max(dir.y, float(0.055));
+    const cloudUV = dir.xz.div(domeElev.add(float(0.14)));
 
-    // 4. Local electric glow behind real clouds during lightning strikes
+    const cDriftA = vec2(uTime.mul(0.018), uTime.mul(0.008));
+    const cDriftB = vec2(uTime.mul(0.031), uTime.mul(-0.012));
+
+    const layerLow = mx_noise_float(cloudUV.mul(0.62).add(cDriftA)).mul(0.5).add(0.5);
+    const layerMid = mx_noise_float(cloudUV.mul(1.38).add(cDriftB).add(vec2(11.3, -4.7))).mul(0.5).add(0.5);
+    const layerFine = mx_noise_float(cloudUV.mul(2.95).add(cDriftA.mul(1.7)).add(vec2(-6.1, 14.2))).mul(0.5).add(0.5);
+
+    const cloudDensity = smoothstep(
+      float(0.22),
+      float(0.86),
+      layerLow.mul(0.52).add(layerMid.mul(0.32)).add(layerFine.mul(0.16))
+    );
+    const cloudShade = mix(color(0x070b10), color(0x1f2732), layerLow.mul(0.55).add(layerMid.mul(0.45)));
+    const cloudLit = mix(cloudShade, color(0x3a4654), smoothstep(float(0.58), float(0.95), layerMid.mul(0.65).add(layerFine.mul(0.35))).mul(0.52));
+    const zenithFade = smoothstep(float(0.02), float(0.34), dir.y);
+    let stormSky = mix(hdrBase.mul(0.46), cloudLit, zenithFade.mul(mix(float(0.58), float(0.90), cloudDensity)));
+
+    // 3. One restrained cool-silver cloud break near SUN_DIRECTION (matches moody Target Frame 5!)
+    const breakAlign = max(dot(dir, SUN_DIRECTION), float(0.0));
+    const breakDisk = pow(max(breakAlign, float(0.0001)), float(6.5));
+    const breakCore = pow(max(breakAlign, float(0.0001)), float(42.0));
+    const breakOpening = float(1.0).sub(cloudDensity.mul(0.65));
+    stormSky = stormSky
+      .add(color(0x526478).mul(breakDisk).mul(breakOpening).mul(0.26))
+      .add(color(0xb0c4d8).mul(breakCore).mul(breakOpening).mul(0.58));
+
+    // 4. Local electric cloud illumination during lightning strikes (matches Target Frame 3)
     const boltAlign = max(dot(dir, uLightningDir), float(0.0));
-    const boltHalo = pow(max(boltAlign, float(0.0001)), float(4.2));
-    const flashBoost = color(0x6ea8eb)
+    const boltHalo = pow(max(boltAlign, float(0.0001)), float(3.4));
+    const flashBoost = color(0x9bc8ff)
       .mul(uLightningStrength)
-      .mul(float(0.14).add(boltHalo.mul(0.95)));
+      .mul(float(0.24).add(boltHalo.mul(1.35)).mul(float(0.55).add(cloudDensity.mul(0.45))));
+    stormSky = stormSky.add(flashBoost);
 
-    const stormSky = contrasted.add(flashBoost);
+    // 5. Seamless hazy grey storm horizon blending sea into sky (NOT pure black)
+    const horizonSpan = mix(float(0.18), float(0.42), clamp(uHaze.mul(0.5), 0.0, 1.0));
+    const horizonBlend = smoothstep(float(-0.04), horizonSpan, dir.y);
+    return mix(uFogColor, stormSky, horizonBlend);
+  };
 
-    // 5. Seamless lower horizon melt into dark storm mist (0x080d14)
-    const horizonBlend = smoothstep(float(-0.04), float(0.22), dir.y);
-    const finalRGB = mix(uFogColor, stormSky, horizonBlend);
-
-    return vec4(finalRGB, float(1.0));
-  })();
-
-  scene.backgroundNode = gradedSkyNode;
+  scene.backgroundNode = vec4(sampleStormSky(positionWorldDirection), float(1.0));
 
   const fog = new THREE.FogExp2(BASE_FOG_COLOR, BASE_FOG_DENSITY);
   scene.fog = fog;
 
-  // Dim moody silver-blue key light angled behind/side for crisp rim carving on wet sails & hull
-  const sunLight = new THREE.DirectionalLight(0x5c738f, 0.85);
+  // Dim moody silver-grey moonlight key from the cloud break
+  const sunLight = new THREE.DirectionalLight(0x889eb5, 1.05);
   const sunOffset = SUN_DIRECTION.clone().multiplyScalar(110);
   sunLight.position.copy(sunOffset);
   sunLight.target.position.set(0, 5, 0);
@@ -368,10 +397,10 @@ export async function setupEnvironment(scene) {
   sunLight.shadow.radius = 2.5;
   scene.add(sunLight);
 
-  const hemiLight = new THREE.HemisphereLight(0x1c2b3d, 0x04070b, 0.18);
+  const hemiLight = new THREE.HemisphereLight(0x364454, 0x0a1016, 0.34);
   scene.add(hemiLight);
 
-  const rimLight = new THREE.DirectionalLight(0x3b526d, 0.30);
+  const rimLight = new THREE.DirectionalLight(0x556b84, 0.42);
   const rimOffset = new THREE.Vector3(52, 24, 48);
   rimLight.position.copy(rimOffset);
   scene.add(rimLight);
@@ -395,12 +424,21 @@ export async function setupEnvironment(scene) {
     seaStacks,
     seaSpray,
     uBgExposure,
+    uFogColor,
+    uHaze,
+    sampleStormSky,
     baseEnvIntensity: BASE_ENV_INTENSITY,
     baseBgExposure: BASE_BG_EXPOSURE,
     baseFogColor: new THREE.Color(BASE_FOG_COLOR),
+    baseFogDensity: BASE_FOG_DENSITY,
+    setHaze(mult = 1.0) {
+      uHaze.value = mult;
+      fog.density = BASE_FOG_DENSITY * Math.max(0.2, mult);
+    },
     update(elapsedTime, lightningStrength = 0, shipPos = null, lightningPos = null) {
-      // Spike dark /sky.hdr exposure dynamically during lightning restrike flashes
-      uBgExposure.value = BASE_BG_EXPOSURE + lightningStrength * 0.24;
+      // Animate grey storm cloud layers & spike HDR sky exposure during lightning strikes
+      uTime.value = elapsedTime;
+      uBgExposure.value = BASE_BG_EXPOSURE + lightningStrength * 0.28;
       uLightningStrength.value = lightningStrength;
       uFogColor.value.copy(fog.color);
 

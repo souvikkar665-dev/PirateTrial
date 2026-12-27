@@ -1377,6 +1377,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
   });
 
   // Grounded harbor lanterns sitting strictly on pier deck (|x| <= 2.15) — NEVER hanging outside over water!
+  const harborLampWorldPositions = [];
   if (lanternGltf?.scene) {
     for (const [lx, lz] of [
       [-2.05, 25.0],
@@ -1393,6 +1394,15 @@ export async function createWorld(scene, gameState, hooks = {}) {
       });
       lClone.scale.setScalar(4.4);
       seatOnDeck(lClone, lx, lz, pierDeckY - 0.02, 0);
+      harborLampWorldPositions.push(
+        new THREE.Vector3(harborGroup.position.x + lx, pierDeckY + 1.35, harborGroup.position.z + lz)
+      );
+    }
+  } else {
+    for (const [lx, lz] of [[-2.05, 25.0], [2.05, 25.0], [-2.05, 11.5], [2.05, 11.5]]) {
+      harborLampWorldPositions.push(
+        new THREE.Vector3(harborGroup.position.x + lx, pierDeckY + 1.35, harborGroup.position.z + lz)
+      );
     }
   }
 
@@ -1414,6 +1424,9 @@ export async function createWorld(scene, gameState, hooks = {}) {
   const beaconOrb = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 12), beaconGlowMat);
   beaconOrb.position.set(0, archTopY + 1.05, archZ);
   harborGroup.add(beaconOrb);
+  harborLampWorldPositions.unshift(
+    new THREE.Vector3(harborGroup.position.x, archTopY + 1.05, harborGroup.position.z + archZ)
+  );
 
   const harborLights = [
     new THREE.Vector3(0, archTopY + 0.8, archZ),
@@ -1755,6 +1768,16 @@ export async function createWorld(scene, gameState, hooks = {}) {
     checkEnvironmentHit,
     spawnSupplyCrateAt,
     checkBarrelHit,
+    getHarborLampPositions: () => harborLampWorldPositions,
+    getOceanObstacles: () => ({
+      islands: islands.map((i) => ({ x: i.x, z: i.z, radius: i.radius * 0.92 })),
+      dockRect: {
+        x: harborGroup.position.x,
+        z: harborGroup.position.z + 2.0,
+        halfW: 3.6,
+        halfL: 28.0,
+      },
+    }),
     getDistanceToHarbor(pos) {
       return Math.hypot(pos.x - HARBOR_DOCK_POS.x, pos.z - HARBOR_DOCK_POS.z);
     },

@@ -682,7 +682,7 @@ export function createStorm(scene, env) {
 
   // Thunder audio & multi-stroke flicker scheduler
   const thunderAudio = new ThunderAudio();
-  const flashFogColor = new THREE.Color(0x283e56);
+  const flashFogColor = new THREE.Color(0x647b92);
   const workingFogColor = new THREE.Color();
   const strikePos = new THREE.Vector3(0, 0, -1000);
   const camForward = new THREE.Vector3();
@@ -831,10 +831,11 @@ export function createStorm(scene, env) {
 
       const clampedFlash = Math.min(1, currentLightningStrength);
       uRainFlash.value = clampedFlash;
-      lightningLight.intensity = currentLightningStrength * 14.5;
-      scene.environmentIntensity = env.baseEnvIntensity + currentLightningStrength * 0.65;
+      lightningLight.color.setHex(0xd8ecff);
+      lightningLight.intensity = currentLightningStrength * 22.0;
+      scene.environmentIntensity = env.baseEnvIntensity + currentLightningStrength * 0.85;
 
-      workingFogColor.copy(env.baseFogColor).lerp(flashFogColor, clampedFlash * 0.65);
+      workingFogColor.copy(env.baseFogColor).lerp(flashFogColor, clampedFlash * 0.58);
       env.fog.color.copy(workingFogColor);
     },
   };
