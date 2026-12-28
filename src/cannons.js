@@ -562,7 +562,23 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     let launchVz;
     let projMaxAge = 5.0;
 
+    // Gate locked ballistic lead/arc strictly to the hull side facing the locked target;
+    // opposite-side cannons keep their normal outward broadside direction (Space still fires both sides).
+    let useLockedAim = false;
     if (lockTarget) {
+      if (cannon.side === 'port' || cannon.side === 'starboard') {
+        const motion = s.ship.getMotionState();
+        const tPos = lockTarget.pivot.position;
+        const sideDot =
+          (tPos.x - motion.position.x) * motion.port.x +
+          (tPos.z - motion.position.z) * motion.port.z;
+        useLockedAim = cannon.side === 'port' ? sideDot > 0 : sideDot < 0;
+      } else {
+        useLockedAim = true;
+      }
+    }
+
+    if (useLockedAim) {
       const solved = solveLockedBallisticVelocity(
         muzzlePos.x,
         muzzlePos.y,
