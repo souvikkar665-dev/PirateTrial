@@ -86,7 +86,50 @@ if (compassEnemyBlips) {
   }
 }
 
+let _bgmAudio = null;
+function startBackgroundMusic() {
+  if (_bgmAudio) return _bgmAudio;
+  const audio = new Audio('./music/pirate-background.mp3');
+  audio.loop = true;
+  audio.volume = 1.0;
+  audio.preload = 'auto';
+  _bgmAudio = audio;
+
+  const unlockEvents = ['pointerdown', 'click', 'touchstart', 'keydown'];
+  let unlockAttached = false;
+  const removeUnlockListeners = () => {
+    if (!unlockAttached) return;
+    unlockAttached = false;
+    for (const ev of unlockEvents) {
+      window.removeEventListener(ev, tryStart, true);
+    }
+  };
+  const tryStart = () => {
+    if (!audio.paused) {
+      removeUnlockListeners();
+      return;
+    }
+    const p = audio.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => removeUnlockListeners()).catch(() => {
+        if (!unlockAttached) {
+          unlockAttached = true;
+          for (const ev of unlockEvents) {
+            window.addEventListener(ev, tryStart, { capture: true, passive: true });
+          }
+        }
+      });
+    } else if (!audio.paused) {
+      removeUnlockListeners();
+    }
+  };
+
+  tryStart();
+  return audio;
+}
+
 async function init() {
+  startBackgroundMusic();
   initInput();
   const gpuProfile = await detectGPUAndProfile();
 
