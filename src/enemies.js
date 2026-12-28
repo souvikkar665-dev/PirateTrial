@@ -5,6 +5,7 @@ import { loadEnhancedShip } from './shipEnhancer.js';
 import { ENEMY_TIERS, HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
 import { runWithConcurrency } from './safeLoad.js';
 import { updateHullMaskSlot } from './hullMask.js';
+import { createBuoyancyState, resetBuoyancyState, stepHullBuoyancy } from './buoyancy.js';
 
 const GRAVITY = 14.5;
 
@@ -148,6 +149,7 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       curHeave: 0,
       curPitch: 0,
       curRoll: 0,
+      buoyancy: createBuoyancyState(0),
       hpEl,
       fillEl,
       barHeight: Math.max(15, visual.dimensions.height * 0.72),
@@ -438,6 +440,7 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
             e.pivot.position.set(e.spec.x, 0, e.spec.z);
             e.hullGroup.rotation.set(0, 0, 0);
             e.pivot.visible = true;
+            resetBuoyancyState(e.buoyancy, 0);
             e.wakeRibbon.reset();
             e.recoverTimer = 0;
             e.stuckTimer = 0;
@@ -603,25 +606,26 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
           world.resolveIslandCollision(e.pivot.position, e.collisionRadius, null);
         }
 
-        // True 4-point wave-probe naval buoyancy, pitch & roll (zero levitation!)
+        // 5-point mass-damped fixed-timestep FFT buoyancy (center, bow, stern, port, starboard)
         const px = e.pivot.position.x;
         const pz = e.pivot.position.z;
-        const halfLength = Math.max(8.5, e.dimensions.length * 0.38);
-        const halfWidth = Math.max(3.2, e.dimensions.beam * 0.44);
-        const bowY = getWaveHeightAt(px + e.forward.x * halfLength, pz + e.forward.z * halfLength, elapsedTime);
-        const sternY = getWaveHeightAt(px - e.forward.x * halfLength, pz - e.forward.z * halfLength, elapsedTime);
-        const portY = getWaveHeightAt(px + e.port.x * halfWidth, pz + e.port.z * halfWidth, elapsedTime);
-        const starboardY = getWaveHeightAt(px - e.port.x * halfWidth, pz - e.port.z * halfWidth, elapsedTime);
+        stepHullBuoyancy(e.buoyancy, getWaveHeightAt, {
+          x: px,
+          z: pz,
+          fwdX: e.forward.x,
+          fwdZ: e.forward.z,
+          portX: e.port.x,
+          portZ: e.port.z,
+          hullLength: e.dimensions.length,
+          hullBeam: e.dimensions.beam,
+          hullHeight: e.dimensions.height,
+          dt,
+          elapsedTime,
+        });
 
-        // Wave-coupled heave relative to baked 8%-keel waterline — hulls ride proud above waves!
-        const targetHeave = (bowY + sternY + portY + starboardY) * 0.25 * 0.65;
-        const targetPitch = THREE.MathUtils.clamp(-Math.atan2(bowY - sternY, halfLength * 2) * 1.15, -0.28, 0.28);
-        const targetRoll = THREE.MathUtils.clamp(Math.atan2(portY - starboardY, halfWidth * 2) * 1.25, -0.30, 0.30);
-
-        const damp = 1 - Math.exp(-dt * 2.8);
-        e.curHeave += (targetHeave - e.curHeave) * damp;
-        e.curPitch += (targetPitch - e.curPitch) * damp;
-        e.curRoll += (targetRoll - e.curRoll) * damp;
+        e.curHeave = e.buoyancy.heave;
+        e.curPitch = e.buoyancy.pitch;
+        e.curRoll = e.buoyancy.roll;
 
         e.pivot.position.y = e.curHeave;
         e.pivot.rotation.y = e.heading;

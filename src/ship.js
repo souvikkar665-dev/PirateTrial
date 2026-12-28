@@ -17,6 +17,7 @@ import { TUTORIAL_SHIP_DEF } from './gameState.js';
 import { initInput, isHeld } from './input.js';
 import { safeLoadAsset, createFallbackShipGltf } from './safeLoad.js';
 import { extractHullShape, updateHullMaskSlot } from './hullMask.js';
+import { createBuoyancyState, resetBuoyancyState, stepHullBuoyancy } from './buoyancy.js';
 
 const TUTORIAL_TARGET_LENGTH = 35;
 const GHOST_NAME_RE = /ghost|trail|ribbon|aura|spirit|vfx|effect|water|wake|flare|flashlight|beam|quad/i;
@@ -358,6 +359,7 @@ export async function loadShip(scene, initialOptions = {}) {
   // Weighty naval physics state
   let speed = 1.6;
   let turnRate = 0;
+  const buoyancy = createBuoyancyState(0);
   let currentHeave = 0;
   let currentPitch = 0;
   let currentRoll = 0;
@@ -480,6 +482,7 @@ export async function loadShip(scene, initialOptions = {}) {
       starboard.set(-port.x, 0, -port.z);
       prevPos.copy(shipPivot.position);
       deltaPos.set(0, 0, 0);
+      resetBuoyancyState(buoyancy, currentHeave);
       wakeRibbon.reset();
     },
     async swapToShip(shipDef) {
@@ -588,34 +591,26 @@ export async function loadShip(scene, initialOptions = {}) {
         }
       }
 
-      // True 4-point wave-probe naval buoyancy (Bow, Stern, Port +X, Starboard -X)
-      const px = shipPivot.position.x;
-      const pz = shipPivot.position.z;
-      const shipLength = halfLength * 2;
-      const shipWidth = halfWidth * 2;
-      const bowY = getWaveHeightAt(px + forward.x * halfLength, pz + forward.z * halfLength, elapsedTime);
-      const sternY = getWaveHeightAt(px - forward.x * halfLength, pz - forward.z * halfLength, elapsedTime);
-      const portY = getWaveHeightAt(px + port.x * halfWidth, pz + port.z * halfWidth, elapsedTime);
-      const starboardY = getWaveHeightAt(px - port.x * halfWidth, pz - port.z * halfWidth, elapsedTime);
-
-      // Wave-coupled heave relative to baked 8%-keel waterline — hull & deck stay above waves!
-      const avgWaveY = (bowY + sternY + portY + starboardY) * 0.25;
-      const targetHeave = avgWaveY * 0.65;
-
-      // Dynamic bow climb/dive pitch (-atan2 puts +Z bow UP when bowY > sternY)
+      // 5-point mass-damped fixed-timestep FFT buoyancy (center, bow, stern, port, starboard)
       const throttlePitch = -THREE.MathUtils.clamp(speed / maxSpd, -0.3, 1.0) * 0.032;
-      const targetPitch = THREE.MathUtils.clamp(
-        -Math.atan2(bowY - sternY, shipLength) * 1.15 + throttlePitch,
-        -0.28,
-        0.28
-      );
-      // Dynamic sea-swell roll (+atan2 puts +X port UP when portY > starboardY) + turn banking
       const turnHeel = turnRate * Math.min(Math.abs(speed) / 6.0 + 0.3, 1.3) * 0.24;
-      const targetRoll = THREE.MathUtils.clamp(
-        Math.atan2(portY - starboardY, shipWidth) * 1.25 + turnHeel,
-        -0.30,
-        0.30
-      );
+      const prevPitch = currentPitch;
+      const prevRoll = currentRoll;
+      stepHullBuoyancy(buoyancy, getWaveHeightAt, {
+        x: shipPivot.position.x,
+        z: shipPivot.position.z,
+        fwdX: forward.x,
+        fwdZ: forward.z,
+        portX: port.x,
+        portZ: port.z,
+        hullLength: currentVisual.dimensions.length || currentDef.length || 35,
+        hullBeam: currentVisual.dimensions.beam || 9,
+        hullHeight: currentVisual.dimensions.height || 24,
+        dt: delta,
+        elapsedTime,
+        throttlePitch,
+        turnHeel,
+      });
 
       const springK = 26.0;
       const springC = 5.4;
@@ -624,12 +619,9 @@ export async function loadShip(scene, initialOptions = {}) {
       recoilRoll = THREE.MathUtils.clamp(recoilRoll + recoilRollVel * delta, -0.22, 0.22);
       recoilPitch = THREE.MathUtils.clamp(recoilPitch + recoilPitchVel * delta, -0.16, 0.16);
 
-      const damp = 1 - Math.exp(-delta * 2.5);
-      const prevPitch = currentPitch;
-      const prevRoll = currentRoll;
-      currentHeave += (targetHeave - currentHeave) * damp;
-      currentPitch += (targetPitch - currentPitch) * damp;
-      currentRoll += (targetRoll - currentRoll) * damp;
+      currentHeave = buoyancy.heave;
+      currentPitch = buoyancy.pitch;
+      currentRoll = buoyancy.roll;
 
       shipPivot.position.y = currentHeave;
       shipPivot.rotation.y = heading;

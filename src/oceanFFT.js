@@ -36,7 +36,15 @@ import {
 const GRAVITY = 9.81;
 const TWO_PI = Math.PI * 2;
 const FIXED_SEED = 0x5a17f00d;
-const READBACK_SIZE = 64; // 64x64 non-blocking async CPU mirror of cascade 0 displacement
+const RB_C0 = 64; // 64x64 primary swell mirror (~4.0 m/cell)
+const RB_C1 = 32; // 32x32 mid cross-sea mirror (~1.28 m/cell)
+const RB_C2 = 16; // 16x16 fine chop mirror (~0.44 m/cell)
+const RB_C0_COUNT = RB_C0 * RB_C0; // 4096
+const RB_C1_COUNT = RB_C1 * RB_C1; // 1024
+const RB_C2_COUNT = RB_C2 * RB_C2; // 256
+const RB_C1_OFFSET = RB_C0_COUNT;
+const RB_C2_OFFSET = RB_C0_COUNT + RB_C1_COUNT;
+const RB_TOTAL_VEC4 = RB_C0_COUNT + RB_C1_COUNT + RB_C2_COUNT; // 5376 vec4 = 86 KB total
 
 /**
  * 3 non-overlapping spatial cascades covering long swells -> mid chop -> fine ripples.
@@ -338,16 +346,14 @@ export function createOceanFFT(options = {}) {
   const foamTexB = makeStorageTex(N, false);
   let foamPing = true;
 
-  // 64x64 non-blocking readback buffer for Cascade 0 displacement (Dx, h, Dz, rawJ)
-  // StorageBufferAttribute(Float32Array, itemSize=4) => 4096 vec4 elements = 65536 bytes exact!
-  const readbackAttr = new THREE.StorageBufferAttribute(new Float32Array(READBACK_SIZE * READBACK_SIZE * 4), 4);
-  const readbackNode = storage(readbackAttr, 'vec4', READBACK_SIZE * READBACK_SIZE);
-  const readbackTarget = new THREE.ReadbackBuffer(READBACK_SIZE * READBACK_SIZE * 4 * 4);
+  // Packed non-blocking readback buffer for ALL 3 FFT cascades (C0 64x64 + C1 32x32 + C2 16x16 = 86 KB)
+  const readbackAttr = new THREE.StorageBufferAttribute(new Float32Array(RB_TOTAL_VEC4 * 4), 4);
+  const readbackNode = storage(readbackAttr, 'vec4', RB_TOTAL_VEC4);
+  const readbackTarget = new THREE.ReadbackBuffer(RB_TOTAL_VEC4 * 4 * 4);
   let readbackInFlight = false;
-  let readbackFrameCounter = 0;
 
-  // CPU double-buffer mirror holding latest GPU-readback FFT displacement
-  const cpuMirror = new Float32Array(READBACK_SIZE * READBACK_SIZE * 4);
+  // CPU mirror holding latest GPU-readback FFT displacement for ALL 3 cascades
+  const cpuMirror = new Float32Array(RB_TOTAL_VEC4 * 4);
   let cpuMirrorValid = false;
 
   // Build per-cascade GPU resources
@@ -481,16 +487,26 @@ export function createOceanFFT(options = {}) {
     });
   }
 
-  // Downsample Cascade 0 displacement into 64x64 StorageBuffer for async CPU readback
-  const strideRB = Math.max(1, N / READBACK_SIZE);
+  // Downsample ALL 3 FFT cascades (C0 64x64, C1 32x32, C2 16x16) into ONE packed StorageBuffer
+  const strideRB0 = Math.max(1, N / RB_C0);
+  const strideRB1 = Math.max(1, N / RB_C1);
+  const strideRB2 = Math.max(1, N / RB_C2);
   const downsampleReadbackNode = Fn(() => {
     const ix = int(workgroupId.x.mul(8).add(invocationLocalIndex.mod(8)));
     const iz = int(workgroupId.y.mul(8).add(invocationLocalIndex.div(8)));
-    const sx = ix.mul(strideRB);
-    const sz = iz.mul(strideRB);
-    const d0 = textureLoad(cascades[0].dispTex, ivec2(sx, sz));
-    // Also fold coarse low-pass Cascade 1 contribution at matching world cell ratio for livelier hull bounce
-    readbackNode.element(iz.mul(READBACK_SIZE).add(ix)).assign(d0);
+
+    const d0 = textureLoad(cascades[0].dispTex, ivec2(ix.mul(strideRB0), iz.mul(strideRB0)));
+    readbackNode.element(iz.mul(RB_C0).add(ix)).assign(d0);
+
+    If(ix.lessThan(int(RB_C1)).and(iz.lessThan(int(RB_C1))), () => {
+      const d1 = textureLoad(cascades[1].dispTex, ivec2(ix.mul(strideRB1), iz.mul(strideRB1)));
+      readbackNode.element(int(RB_C1_OFFSET).add(iz.mul(RB_C1).add(ix))).assign(d1);
+    });
+
+    If(ix.lessThan(int(RB_C2)).and(iz.lessThan(int(RB_C2))), () => {
+      const d2 = textureLoad(cascades[2].dispTex, ivec2(ix.mul(strideRB2), iz.mul(strideRB2)));
+      readbackNode.element(int(RB_C2_OFFSET).add(iz.mul(RB_C2).add(ix))).assign(d2);
+    });
   })().computeKernel([8, 8, 1]);
 
   // Persistent wind-advected foam accumulation compute pass (writes dstFoam from srcFoam + C0/C1 folding)
@@ -585,7 +601,7 @@ export function createOceanFFT(options = {}) {
 
     const grid16 = [N / 16, N / 16, 1];
     const axisGrid = [N, 1, 1];
-    const rbGrid = [READBACK_SIZE / 8, READBACK_SIZE / 8, 1];
+    const rbGrid = [RB_C0 / 8, RB_C0 / 8, 1];
 
     for (let c = 0; c < cascades.length; c++) {
       const ca = cascades[c];
@@ -602,15 +618,15 @@ export function createOceanFFT(options = {}) {
     uFoamPing.value = foamPing ? 1.0 : 0.0;
     foamPing = !foamPing;
 
-    // Non-blocking async GPU height readback every 2 frames
-    readbackFrameCounter++;
-    if (!readbackInFlight && readbackFrameCounter % 2 === 0 && renderer.getArrayBufferAsync) {
+    // Non-blocking async GPU height readback of ALL 3 cascades every available frame (minimal lag)
+    if (!readbackInFlight && renderer.getArrayBufferAsync) {
       renderer.compute(downsampleReadbackNode, rbGrid);
       readbackInFlight = true;
       renderer
         .getArrayBufferAsync(readbackAttr, readbackTarget)
         .then((buf) => {
-          const view = new Float32Array(buf);
+          const rawBuf = buf?.buffer ?? buf;
+          const view = rawBuf instanceof Float32Array ? rawBuf : new Float32Array(rawBuf);
           if (view.length === cpuMirror.length) {
             cpuMirror.set(view);
             cpuMirrorValid = true;
@@ -629,9 +645,10 @@ export function createOceanFFT(options = {}) {
     // Perform one initial readback so ships/buoys spawn grounded on the real FFT surface
     if (renderer.getArrayBufferAsync) {
       try {
-        renderer.compute(downsampleReadbackNode, [READBACK_SIZE / 8, READBACK_SIZE / 8, 1]);
+        renderer.compute(downsampleReadbackNode, [RB_C0 / 8, RB_C0 / 8, 1]);
         const buf = await renderer.getArrayBufferAsync(readbackAttr, readbackTarget);
-        const view = new Float32Array(buf);
+        const rawBuf = buf?.buffer ?? buf;
+        const view = rawBuf instanceof Float32Array ? rawBuf : new Float32Array(rawBuf);
         if (view.length === cpuMirror.length) {
           cpuMirror.set(view);
           cpuMirrorValid = true;
@@ -643,36 +660,40 @@ export function createOceanFFT(options = {}) {
     }
   }
 
-  // Bilinear periodic lookup into the 64x64 GPU-readback Cascade 0 displacement buffer
-  function sampleDispCPU(rx, rz) {
-    const L = FFT_CASCADES[0].length;
-    const fx = (((rx / L) % 1) + 1) % 1 * READBACK_SIZE;
-    const fz = (((rz / L) % 1) + 1) % 1 * READBACK_SIZE;
-    const x0 = Math.floor(fx) & (READBACK_SIZE - 1);
-    const z0 = Math.floor(fz) & (READBACK_SIZE - 1);
-    const x1 = (x0 + 1) & (READBACK_SIZE - 1);
-    const z1 = (z0 + 1) & (READBACK_SIZE - 1);
+  // Bilinear periodic lookup into any packed FFT cascade mirror slice (0, 1, or 2)
+  function sampleCascadeCPU(cascadeIdx, rx, rz, size, vec4Offset) {
+    const L = FFT_CASCADES[cascadeIdx].length;
+    const fx = (((rx / L) % 1) + 1) % 1 * size;
+    const fz = (((rz / L) % 1) + 1) % 1 * size;
+    const mask = size - 1;
+    const x0 = Math.floor(fx) & mask;
+    const z0 = Math.floor(fz) & mask;
+    const x1 = (x0 + 1) & mask;
+    const z1 = (z0 + 1) & mask;
     const tx = fx - Math.floor(fx);
     const tz = fz - Math.floor(fz);
 
-    const i00 = (z0 * READBACK_SIZE + x0) * 4;
-    const i10 = (z0 * READBACK_SIZE + x1) * 4;
-    const i01 = (z1 * READBACK_SIZE + x0) * 4;
-    const i11 = (z1 * READBACK_SIZE + x1) * 4;
+    const i00 = (vec4Offset + z0 * size + x0) * 4;
+    const i10 = (vec4Offset + z0 * size + x1) * 4;
+    const i01 = (vec4Offset + z1 * size + x0) * 4;
+    const i11 = (vec4Offset + z1 * size + x1) * 4;
 
-    const lerp = (a, b, t) => a + (b - a) * t;
-    const bilerp = (ch) =>
-      lerp(
-        lerp(cpuMirror[i00 + ch], cpuMirror[i10 + ch], tx),
-        lerp(cpuMirror[i01 + ch], cpuMirror[i11 + ch], tx),
-        tz
-      );
-    return [bilerp(0), bilerp(1), bilerp(2)];
+    const dx =
+      (cpuMirror[i00] + (cpuMirror[i10] - cpuMirror[i00]) * tx) * (1 - tz) +
+      (cpuMirror[i01] + (cpuMirror[i11] - cpuMirror[i01]) * tx) * tz;
+    const h =
+      (cpuMirror[i00 + 1] + (cpuMirror[i10 + 1] - cpuMirror[i00 + 1]) * tx) * (1 - tz) +
+      (cpuMirror[i01 + 1] + (cpuMirror[i11 + 1] - cpuMirror[i01 + 1]) * tx) * tz;
+    const dz =
+      (cpuMirror[i00 + 2] + (cpuMirror[i10 + 2] - cpuMirror[i00 + 2]) * tx) * (1 - tz) +
+      (cpuMirror[i01 + 2] + (cpuMirror[i11 + 2] - cpuMirror[i01 + 2]) * tx) * tz;
+    return [dx, h, dz];
   }
 
   /**
-   * Queries real FFT vertical height at displaced world (wx, wz) using 3-iteration
-   * fixed-point inversion of horizontal displacement (Dx, Dz).
+   * Queries exact combined FFT vertical height across ALL 3 cascades (257 m, 41 m, 7 m)
+   * at displaced world (wx, wz) using 3-iteration fixed-point inversion of horizontal
+   * displacement (Dx, Dz) — automatically matching wind, waveHeight, and choppiness sliders.
    */
   function sampleHeight(wx, wz) {
     if (!cpuMirrorValid) return 0;
@@ -680,10 +701,14 @@ export function createOceanFFT(options = {}) {
     let rz = wz;
     let hy = 0;
     for (let it = 0; it < 3; it++) {
-      const [dx, h, dz] = sampleDispCPU(rx, rz);
+      const c0 = sampleCascadeCPU(0, rx, rz, RB_C0, 0);
+      const c1 = sampleCascadeCPU(1, rx, rz, RB_C1, RB_C1_OFFSET);
+      const c2 = sampleCascadeCPU(2, rx, rz, RB_C2, RB_C2_OFFSET);
+      const dx = c0[0] + c1[0] + c2[0];
+      hy = c0[1] + c1[1] + c2[1];
+      const dz = c0[2] + c1[2] + c2[2];
       rx = wx - dx;
       rz = wz - dz;
-      hy = h;
     }
     return hy;
   }
@@ -708,7 +733,7 @@ export function createOceanFFT(options = {}) {
   function getReadbackStats() {
     if (!cpuMirrorValid) return { valid: false };
     let minH = Infinity, maxH = -Infinity, minJ = Infinity, maxJ = -Infinity, maxD = 0;
-    for (let i = 0; i < READBACK_SIZE * READBACK_SIZE; i++) {
+    for (let i = 0; i < RB_C0_COUNT; i++) {
       const p4 = i * 4;
       const dx = cpuMirror[p4], h = cpuMirror[p4 + 1], dz = cpuMirror[p4 + 2], j = cpuMirror[p4 + 3];
       if (h < minH) minH = h; if (h > maxH) maxH = h;

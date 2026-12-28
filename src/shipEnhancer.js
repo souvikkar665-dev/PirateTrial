@@ -105,7 +105,7 @@ function removeFlatSlabChildMeshes(modelRoot) {
       info.obj.visible = false;
       info.obj.castShadow = false;
       info.obj.receiveShadow = false;
-      if (info.obj.parent) info.obj.parent.remove(info.obj);
+      info.obj.userData.isHiddenSlab = true;
       removedAny = true;
     }
   }
@@ -113,12 +113,12 @@ function removeFlatSlabChildMeshes(modelRoot) {
 }
 
 /**
- * Conditional bottom display-slab stripper WITH FULL VERTEX COMPACTION.
- * ONLY strips a flat bottom layer when base bands (bottom 0%..16%) are
- * significantly wider than the main hull (`width > hullMedianWidth * 1.45`),
- * preserving the complete keel and wooden hull of every clean ship GLB.
- * Rebuilds compact position/normal/uv/color buffers so Box3 measures ONLY
- * the cleaned ship geometry.
+ * Detects fused bottom flat display slabs / white pedestals on AI warship GLBs
+ * WITHOUT deleting any vertices or meshes. Catches both:
+ *  - Wide protruding base slabs (bandW > hullMedianWidth * 1.45 in bottom 0..6%)
+ *  - Flat horizontal pedestal shelves (upward-facing area > 0.05 in bottom 0..8%,
+ *    catching crimson-corsair-cutter, cursed-ghost-galleon, marauder-gun-brig,
+ *    and leviathan-pirate-dreadnought-boss with zero false positives on clean hulls).
  */
 function detectWideBottomSlabCutoffY(srcGeo) {
   const pos = srcGeo.attributes.position;
@@ -158,7 +158,6 @@ function detectWideBottomSlabCutoffY(srcGeo) {
     bandW[b] = bandCnt[b] > 10 ? (bandMaxW[b] - bandMinW[b]) : 0;
   }
 
-  // Median hull width sampled across upper hull / lower deck region (18%..42% height)
   const hullSamples = [];
   for (let b = 9; b <= 20; b++) {
     if (bandW[b] > 0) hullSamples.push(bandW[b]);
@@ -167,9 +166,10 @@ function detectWideBottomSlabCutoffY(srcGeo) {
   const hullMedianWidth = hullSamples[Math.floor(hullSamples.length / 2)] || 0;
   if (hullMedianWidth <= 0.001) return null;
 
-  // Detect a wide flat base slab anchored in the bottom 6% (b = 0..2) so narrow-keel ships
-  // whose hulls widen naturally around 8%..16% (like Black Flag Man-o'-War) stay untouched!
   let baseSlabFound = false;
+  let cutRatio = 0;
+
+  // Check 1: Wide base plinth anchored in bottom 0..6%
   let slabTopBand = -1;
   for (let b = 0; b <= 2; b++) {
     if (bandCnt[b] > 40 && bandW[b] > hullMedianWidth * 1.45) {
@@ -177,108 +177,70 @@ function detectWideBottomSlabCutoffY(srcGeo) {
       slabTopBand = b;
     }
   }
-  if (!baseSlabFound) return null;
-
-  // Extend upward while contiguous bands remain wider than the hull (up to 16% max)
-  for (let b = slabTopBand + 1; b <= 7; b++) {
-    if (bandCnt[b] > 40 && bandW[b] > hullMedianWidth * 1.38) {
-      slabTopBand = b;
-    } else {
-      break;
+  if (baseSlabFound) {
+    for (let b = slabTopBand + 1; b <= 7; b++) {
+      if (bandCnt[b] > 40 && bandW[b] > hullMedianWidth * 1.38) slabTopBand = b;
+      else break;
     }
+    cutRatio = Math.min(0.16, (slabTopBand + 1) * 0.02);
   }
 
-  const cutRatio = Math.min(0.16, (slabTopBand + 1) * 0.02);
-  return minY + dy * cutRatio;
-}
-
-function stripBottomSlabAndCompact(srcGeo) {
-  const cutoffY = detectWideBottomSlabCutoffY(srcGeo);
-  if (cutoffY === null) {
-    const clean = srcGeo.clone();
-    clean.computeBoundingBox();
-    clean.computeBoundingSphere();
-    return { geometry: clean, stripped: false };
-  }
-
-  const pos = srcGeo.attributes.position;
-  const nrm = srcGeo.attributes.normal;
-  const uv = srcGeo.attributes.uv;
-  const col = srcGeo.attributes.color;
+  // Check 2: Flat horizontal upward-facing water-display shelf inside bottom 0..8%
   const idx = srcGeo.index;
-
   const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
   const getIdx = (k) => (idx ? idx.getX(k) : k);
-
-  const remap = new Int32Array(pos.count);
-  remap.fill(-1);
-  const keptOldVerts = [];
-  const newIndices = [];
-
+  const horizSpanSq = Math.max(1e-4, Math.pow(Math.max(maxX - minX, maxZ - minZ), 2));
+  const areaUp = new Float32Array(10);
   for (let t = 0; t < triCount; t++) {
-    const i0 = getIdx(t * 3);
-    const i1 = getIdx(t * 3 + 1);
-    const i2 = getIdx(t * 3 + 2);
-    const y0 = pos.getY(i0);
-    const y1 = pos.getY(i1);
-    const y2 = pos.getY(i2);
-    if ((y0 + y1 + y2) / 3 < cutoffY || Math.min(y0, y1, y2) < cutoffY - 0.006) continue;
-
-    for (const oldI of [i0, i1, i2]) {
-      let ni = remap[oldI];
-      if (ni === -1) {
-        ni = keptOldVerts.length;
-        remap[oldI] = ni;
-        keptOldVerts.push(oldI);
-      }
-      newIndices.push(ni);
+    const i0 = getIdx(t * 3), i1 = getIdx(t * 3 + 1), i2 = getIdx(t * 3 + 2);
+    const y0 = pos.getY(i0), y1 = pos.getY(i1), y2 = pos.getY(i2);
+    const cy = ((y0 + y1 + y2) / 3 - minY) / dy;
+    if (cy < 0 || cy >= 0.09) continue;
+    const x0 = pos.getX(i0), z0 = pos.getZ(i0);
+    const ax = pos.getX(i1) - x0, ay = y1 - y0, az = pos.getZ(i1) - z0;
+    const bx = pos.getX(i2) - x0, by = y2 - y0, bz = pos.getZ(i2) - z0;
+    const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-9) continue;
+    if (ny / len > 0.85) {
+      const bin = Math.min(9, Math.max(0, Math.floor(cy / 0.01)));
+      areaUp[bin] += (0.5 * len) / horizSpanSq;
     }
   }
-
-  if (newIndices.length < 90 || keptOldVerts.length < 30) {
-    const clean = srcGeo.clone();
-    clean.computeBoundingBox();
-    clean.computeBoundingSphere();
-    return { geometry: clean, stripped: false };
+  let topShelfBin = -1;
+  for (let b = 0; b <= 8; b++) {
+    if (areaUp[b] > 0.05) topShelfBin = b;
+  }
+  if (topShelfBin >= 0) {
+    baseSlabFound = true;
+    cutRatio = Math.max(cutRatio, Math.min(0.16, (topShelfBin + 1) * 0.01 + 0.012));
   }
 
-  const vCount = keptOldVerts.length;
-  const newPos = new Float32Array(vCount * 3);
-  const newNrm = nrm ? new Float32Array(vCount * 3) : null;
-  const newUV = uv ? new Float32Array(vCount * 2) : null;
-  const newCol = col ? new Float32Array(vCount * col.itemSize) : null;
+  return baseSlabFound ? minY + dy * cutRatio : null;
+}
 
-  for (let ni = 0; ni < vCount; ni++) {
-    const oi = keptOldVerts[ni];
-    newPos[ni * 3] = pos.getX(oi);
-    newPos[ni * 3 + 1] = pos.getY(oi);
-    newPos[ni * 3 + 2] = pos.getZ(oi);
-    if (newNrm) {
-      newNrm[ni * 3] = nrm.getX(oi);
-      newNrm[ni * 3 + 1] = nrm.getY(oi);
-      newNrm[ni * 3 + 2] = nrm.getZ(oi);
+/**
+ * Computes object-space Box3 strictly across non-hidden vertices (y >= slabHideLocalY)
+ * without deleting or modifying any geometry buffers.
+ */
+function computeVisibleObjectBox(rootObj) {
+  rootObj.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  const v = new THREE.Vector3();
+  rootObj.traverse((obj) => {
+    if (!obj.isMesh || !obj.visible || obj.userData.isHiddenSlab || !obj.geometry?.attributes?.position) return;
+    const pos = obj.geometry.attributes.position;
+    const hideY = obj.userData.slabHideLocalY;
+    const hasHide = hideY !== null && hideY !== undefined;
+    for (let i = 0; i < pos.count; i++) {
+      const ly = pos.getY(i);
+      if (hasHide && ly < hideY) continue;
+      v.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
+      box.expandByPoint(v);
     }
-    if (newUV) {
-      newUV[ni * 2] = uv.getX(oi);
-      newUV[ni * 2 + 1] = uv.getY(oi);
-    }
-    if (newCol) {
-      for (let c = 0; c < col.itemSize; c++) {
-        newCol[ni * col.itemSize + c] = col.array[oi * col.itemSize + c];
-      }
-    }
-  }
-
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.BufferAttribute(newPos, 3));
-  if (newNrm) out.setAttribute('normal', new THREE.BufferAttribute(newNrm, 3));
-  if (newUV) out.setAttribute('uv', new THREE.BufferAttribute(newUV, 2));
-  if (newCol) out.setAttribute('color', new THREE.BufferAttribute(newCol, col.itemSize));
-  out.setIndex(newIndices);
-  out.computeBoundingBox();
-  out.computeBoundingSphere();
-  if (!newNrm) out.computeVertexNormals();
-  return { geometry: out, stripped: true };
+  });
+  if (box.isEmpty()) box.setFromObject(rootObj);
+  return box;
 }
 
 /**
@@ -455,7 +417,7 @@ function addSpatialWindAttributes(geometry, origMat) {
  *  - Rain-streak specular roughness variation (0.16..0.28 hull, ~0.55 damp sailcloth)
  *  - Live physics-driven wind-billowing sails (`positionNode` pinned at yardarms!)
  */
-function createAAAShipMaterial(origMat, sailTheme, uWindTime, uShipSpeed, bowLocalDir) {
+function createAAAShipMaterial(origMat, sailTheme, uWindTime, uShipSpeed, bowLocalDir, slabHideLocalY = null) {
   const baseMap = origMat?.map ?? null;
   if (baseMap) {
     baseMap.colorSpace = THREE.SRGBColorSpace;
@@ -486,7 +448,14 @@ function createAAAShipMaterial(origMat, sailTheme, uWindTime, uShipSpeed, bowLoc
     metalness: 0.16,
     envMapIntensity: 1.85,
     side: THREE.DoubleSide,
+    alphaTest: slabHideLocalY !== null ? 0.5 : 0.0,
   });
+
+  // Hide fused flat white display-slab pixels completely (no color, no reflection, no shadows)
+  // while keeping EVERY vertex/triangle intact in the buffer!
+  if (slabHideLocalY !== null) {
+    mat.opacityNode = positionLocal.y.lessThan(float(slabHideLocalY)).select(float(0.0), float(1.0));
+  }
 
   // Preserve original baked texture pixels 100% — ONLY multiplicative weathering!
   const rawTex = baseMap ? texture(baseMap).rgb : color(0xc8c8c8);
@@ -717,44 +686,42 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   // MANDATORY PRE-BOUNDS PASS 1: Hide/remove flat display-slab child meshes before measuring
   let clippedPedestal = removeFlatSlabChildMeshes(modelRoot);
 
-  // Strip ghost/water/ribbon VFX nodes before measuring or computing orientation
-  const removeNodes = [];
+  // Hide ghost/water/ribbon VFX nodes without deleting them from the scene graph
   modelRoot.traverse((obj) => {
     if (!obj.isMesh) return;
     const objName = (obj.name || '').toLowerCase();
     const origMatCheck = Array.isArray(obj.material) ? obj.material[0] : obj.material;
     const matName = (origMatCheck?.name || '').toLowerCase();
     if (/ghost|trail|ribbon|aura|spirit|vfx|effect|water|plinth|pedestal|slab/i.test(objName) || /ghost|trail|ribbon|aura|spirit|vfx|effect|water/i.test(matName)) {
-      removeNodes.push(obj);
+      obj.visible = false;
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      obj.userData.isHiddenSlab = true;
     }
   });
-  for (const n of removeNodes) {
-    n.visible = false;
-    if (n.parent) n.parent.remove(n);
-  }
 
   const uWindTime = uniform(0);
   const uShipSpeed = uniform(0);
 
-  // MANDATORY PRE-BOUNDS PASS 2: Strip bottom 16% slab triangles & COMPACT vertex buffers
-  // on every AI warship mesh BEFORE computing bounding box, orientation, or scale!
+  // PASS 2: Detect fused flat white slabs WITHOUT deleting vertices — hide per-pixel with zero shadows/reflections!
   let primaryHull = null;
   const pendingMaterialJobs = [];
   modelRoot.traverse((obj) => {
-    if (!obj.isMesh) return;
+    if (!obj.isMesh || obj.userData.isHiddenSlab) return;
     obj.castShadow = true;
     obj.receiveShadow = true;
 
-    let geo = obj.geometry;
+    const geo = obj.geometry.clone();
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+
+    let slabHideLocalY = null;
     if (!usedFallback && shipDef.modelUrl !== './ship.glb') {
-      const stripResult = stripBottomSlabAndCompact(geo);
-      geo = stripResult.geometry;
-      if (stripResult.stripped) clippedPedestal = true;
-    } else {
-      geo = geo.clone();
-      geo.computeBoundingBox();
-      geo.computeBoundingSphere();
+      slabHideLocalY = detectWideBottomSlabCutoffY(geo);
+      if (slabHideLocalY !== null) clippedPedestal = true;
     }
+    obj.userData.slabHideLocalY = slabHideLocalY;
+
     if (!geo.attributes.normal) {
       computeSmoothNormals(geo);
     }
@@ -764,20 +731,27 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     obj.geometry = geo;
 
     if (!primaryHull) primaryHull = obj;
-    pendingMaterialJobs.push({ obj, origMat });
+    pendingMaterialJobs.push({ obj, origMat, slabHideLocalY });
   });
 
-  // Now compute orientation, bowLocalDir, and scale strictly from CLEANED slab-free geometry!
+  // Now compute orientation, bowLocalDir, and scale strictly from non-slab bounds!
   modelRoot.updateMatrixWorld(true);
   const rotY = detectForwardRotationY(modelRoot, shipDef.rotationOffsetY);
   const bowLocalDir = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -rotY).normalize();
 
   for (const job of pendingMaterialJobs) {
-    job.obj.material = createAAAShipMaterial(job.origMat, sailTheme, uWindTime, uShipSpeed, bowLocalDir);
+    job.obj.material = createAAAShipMaterial(
+      job.origMat,
+      sailTheme,
+      uWindTime,
+      uShipSpeed,
+      bowLocalDir,
+      job.slabHideLocalY
+    );
   }
 
   modelRoot.updateMatrixWorld(true);
-  const rawBox = new THREE.Box3().setFromObject(modelRoot);
+  const rawBox = computeVisibleObjectBox(modelRoot);
   const rawSize = rawBox.getSize(new THREE.Vector3());
   const horizLength = Math.max(rawSize.x, rawSize.z);
   const targetLen = shipDef.length || 34;
@@ -788,13 +762,13 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   modelRoot.scale.setScalar(scaleFactor);
   modelRoot.updateMatrixWorld(true);
 
-  const scaledBox = new THREE.Box3().setFromObject(modelRoot);
+  const scaledBox = computeVisibleObjectBox(modelRoot);
   const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
   const scaledSize = scaledBox.getSize(new THREE.Vector3());
 
   // Compute single reliable waterline offset: bottom 10% keel submerged below y = 0,
   // 90% (full wooden hull, gunports, deck & railings) sitting cleanly ABOVE water!
-  const finalBox = new THREE.Box3().setFromObject(modelRoot);
+  const finalBox = scaledBox;
   const hullHeight = finalBox.max.y - finalBox.min.y;
   modelRoot.userData.seatOffsetY = -finalBox.min.y - (hullHeight * 0.10);
   modelRoot.userData.hullHeight = hullHeight;
@@ -807,7 +781,7 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   orientContainer.rotation.y = rotY;
   orientContainer.updateMatrixWorld(true);
 
-  const normalizedBox = new THREE.Box3().setFromObject(orientContainer);
+  const normalizedBox = computeVisibleObjectBox(orientContainer);
   const normalizedSize = normalizedBox.getSize(new THREE.Vector3());
 
   const { portTips, starboardTips, bowTips, lanternMounts } = buildAnchorsForBox(

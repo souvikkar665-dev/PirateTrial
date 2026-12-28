@@ -20,6 +20,8 @@ const uHullInvRow1 = Array.from({ length: MAX_HULL_MASKS }, () => uniform(new TH
 const uHullInvRow2 = Array.from({ length: MAX_HULL_MASKS }, () => uniform(new THREE.Vector4(0, 0, 1, 0)));
 const uHullProf0 = Array.from({ length: MAX_HULL_MASKS }, () => uniform(new THREE.Vector4(0, 0, 0, 0)));
 const uHullProf1 = Array.from({ length: MAX_HULL_MASKS }, () => uniform(new THREE.Vector4(0, 0, 0, 0)));
+const uHullLow0 = Array.from({ length: MAX_HULL_MASKS }, () => uniform(new THREE.Vector4(0, 0, 0, 0)));
+const uHullLow1 = Array.from({ length: MAX_HULL_MASKS }, () => uniform(new THREE.Vector4(0, 0, 0, 0)));
 // (zMin, zMax, yBottom, yTop) in hull-aligned local space (+Z = forward, +X = port)
 const uHullMeta = Array.from({ length: MAX_HULL_MASKS }, () => uniform(new THREE.Vector4(1, -1, 0, 0)));
 // (worldX, worldZ, maxHorizRadiusSq, activeFlag) for O(1) early fragment skip
@@ -36,6 +38,7 @@ const _cpuSlots = Array.from({ length: MAX_HULL_MASKS }, () => ({
   rSq: 0,
   e: new Float32Array(12),
   stations: new Float32Array(8),
+  lowerStations: new Float32Array(8),
   zMin: 1,
   zMax: -1,
   yBottom: 0,
@@ -63,9 +66,11 @@ export function extractHullShape(hullGroup, fallbackBox = null) {
   // Sample vertices strictly inside the solid hull band (ignore masts, sails & rigging above 30% height)
   const hullYLow = box.min.y + fullH * 0.03;
   const hullYHigh = box.min.y + fullH * 0.28;
-  // Tighter waterline band for the ocean-cutout mask so overhanging bowsprit/poop-rails don't punch holes
-  const wlYLow = Math.max(box.min.y, -2.5);
-  const wlYHigh = Math.min(hullYHigh, Math.max(2.4, box.min.y + fullH * 0.22));
+  // Two vertical bands for a true 3D V-tapered inner hull cavity (NEVER wider than outer hull or below keel!)
+  const bilgeYLow = box.min.y + fullH * 0.03;
+  const bilgeYHigh = box.min.y + fullH * 0.10;
+  const wlYLow = bilgeYHigh;
+  const wlYHigh = Math.min(hullYHigh, Math.max(2.0, box.min.y + fullH * 0.20));
 
   const lenLoAll = swapXZ ? box.min.x : box.min.z;
   const lenSpanAll = Math.max(swapXZ ? fullSize.x : fullSize.z, 1.0);
@@ -74,6 +79,7 @@ export function extractHullShape(hullGroup, fallbackBox = null) {
   const lBins = 28;
   const hullBinMaxAbsW = new Float32Array(lBins);
   const hullBinCnt = new Int32Array(lBins);
+  const bilgeBinSamples = Array.from({ length: lBins }, () => []);
   const wlBinSamples = Array.from({ length: lBins }, () => []);
 
   const v = new THREE.Vector3();
@@ -89,10 +95,13 @@ export function extractHullShape(hullGroup, fallbackBox = null) {
     if (/lantern|sail/i.test(obj.name || '')) return;
 
     const pos = obj.geometry.attributes.position;
+    const hideY = obj.userData?.slabHideLocalY;
+    const hasHide = hideY !== null && hideY !== undefined;
     mLocal.copy(invHull).multiply(obj.matrixWorld);
     const step = pos.count > 24000 ? Math.max(1, Math.floor(pos.count / 16000)) : 1;
 
     for (let i = 0; i < pos.count; i += step) {
+      if (hasHide && pos.getY(i) < hideY) continue;
       v.fromBufferAttribute(pos, i).applyMatrix4(mLocal);
       if (v.y < hullYLow || v.y > hullYHigh) continue;
       const along = swapXZ ? v.x : v.z;
@@ -103,7 +112,9 @@ export function extractHullShape(hullGroup, fallbackBox = null) {
       if (ax > hullBinMaxAbsW[bi]) hullBinMaxAbsW[bi] = ax;
       hullBinCnt[bi]++;
 
-      if (v.y >= wlYLow && v.y <= wlYHigh) {
+      if (v.y >= bilgeYLow && v.y <= bilgeYHigh) {
+        bilgeBinSamples[bi].push(ax);
+      } else if (v.y >= wlYLow && v.y <= wlYHigh) {
         wlBinSamples[bi].push(ax);
       }
     }
@@ -157,20 +168,20 @@ export function extractHullShape(hullGroup, fallbackBox = null) {
   const capRadius = THREE.MathUtils.clamp(solidHalfBeam * 0.92, 2.2, 11.5);
   const capHalfSegment = Math.max(0.5, hullLength * 0.5 - capRadius);
 
-  // Tapered 8-station inner hull outline strictly inset inside outer hull planking
-  // (0.84x width, 0.90x length) so ZERO sea-holes ever appear outside any ship!
-  const maskZPad = hullLength * 0.05;
+  // Tapered 8-station 3D inner hull cavity strictly INSIDE outer hull planking
+  // (upperStations = 0.78x gun-deck width, lowerStations = 0.56x bilge/keel width, inset 0.88x length)
+  const maskZPad = hullLength * 0.06;
   const maskLMin = hullLenMin + maskZPad;
   const maskLMax = hullLenMax - maskZPad;
   const maskSpan = Math.max(4.0, maskLMax - maskLMin);
 
-  // Determine which end is narrower (bow) so safety taper envelope always faces bow
   const endNegW = hullBinMaxAbsW[Math.max(0, firstSolid === -1 ? 1 : firstSolid + 1)] || 0;
   const endPosW = hullBinMaxAbsW[Math.min(lBins - 1, lastSolid === -1 ? lBins - 2 : lastSolid - 1)] || 0;
   const bowAtMax = endPosW <= endNegW;
 
-  const bowEnvelope = [0.42, 0.78, 0.94, 0.98, 0.96, 0.84, 0.56, 0.14];
+  const bowEnvelope = [0.36, 0.72, 0.92, 0.98, 0.96, 0.80, 0.50, 0.08];
   const stations = new Float32Array(8);
+  const lowerStations = new Float32Array(8);
   for (let s = 0; s < 8; s++) {
     const zSample = maskLMin + (s / 7) * maskSpan;
     const biFloat = ((zSample - lenLoAll) / lenSpanAll) * lBins;
@@ -178,33 +189,46 @@ export function extractHullShape(hullGroup, fallbackBox = null) {
     const b1 = Math.max(0, Math.min(lBins - 1, b0 + 1));
 
     const vals = [];
+    const lowVals = [];
     for (const bx of [b0, b1]) {
       for (const wAbs of wlBinSamples[bx]) vals.push(wAbs);
-    }
-    let halfW;
-    if (vals.length >= 6) {
-      vals.sort((a, c) => a - c);
-      halfW = vals[Math.floor(vals.length * 0.72)];
-    } else {
-      const envIdx = bowAtMax ? s : 7 - s;
-      halfW = solidHalfBeam * bowEnvelope[envIdx];
+      for (const wAbs of bilgeBinSamples[bx]) lowVals.push(wAbs);
     }
 
     const envIdx = bowAtMax ? s : 7 - s;
-    const ceiling = solidHalfBeam * bowEnvelope[envIdx] * 1.06;
     const isTip = envIdx === 7;
-    const floorMin = isTip ? 0.0 : solidHalfBeam * bowEnvelope[envIdx] * 0.45;
-    stations[s] = THREE.MathUtils.clamp(Math.min(halfW, ceiling), floorMin, solidHalfBeam) * 0.84;
+    const ceiling = solidHalfBeam * bowEnvelope[envIdx] * 1.02;
+    const floorMin = isTip ? 0.0 : solidHalfBeam * bowEnvelope[envIdx] * 0.40;
+
+    let halfW;
+    if (vals.length >= 6) {
+      vals.sort((a, c) => a - c);
+      halfW = vals[Math.floor(vals.length * 0.65)];
+    } else {
+      halfW = solidHalfBeam * bowEnvelope[envIdx];
+    }
+    stations[s] = THREE.MathUtils.clamp(Math.min(halfW, ceiling), floorMin, solidHalfBeam) * 0.78;
+
+    let lowHalfW;
+    if (lowVals.length >= 6) {
+      lowVals.sort((a, c) => a - c);
+      lowHalfW = lowVals[Math.floor(lowVals.length * 0.55)];
+    } else {
+      lowHalfW = stations[s] * 0.62;
+    }
+    lowerStations[s] = Math.min(stations[s] * 0.78, lowHalfW * 0.68);
   }
   const sternIdx = bowAtMax ? 0 : 7;
   const bowIdx = bowAtMax ? 7 : 0;
-  stations[sternIdx] = Math.min(stations[sternIdx], solidHalfBeam * 0.48);
-  stations[bowIdx] = Math.min(stations[bowIdx], solidHalfBeam * 0.22);
+  stations[sternIdx] = Math.min(stations[sternIdx], solidHalfBeam * 0.42);
+  stations[bowIdx] = Math.min(stations[bowIdx], solidHalfBeam * 0.16);
+  lowerStations[sternIdx] = Math.min(lowerStations[sternIdx], stations[sternIdx] * 0.55);
+  lowerStations[bowIdx] = 0.0;
 
-  // Local Y bounds in hullGroup frame (resting waterline = 0)
-  const yBottom = Math.min(-0.8, box.min.y - 1.5);
-  const yTop = Math.max(3.6, hullYHigh + 1.8);
-  const maxR = Math.hypot(Math.max(Math.abs(maskLMin), Math.abs(maskLMax)), solidHalfBeam) + 3.0;
+  // Strictly INSIDE hull vertical bounds — NEVER below the keel (box.min.y)!
+  const yBottom = box.min.y + Math.max(0.25, fullH * 0.025);
+  const yTop = Math.max(yBottom + 1.5, Math.min(hullYHigh, box.min.y + fullH * 0.21));
+  const maxR = Math.hypot(Math.max(Math.abs(maskLMin), Math.abs(maskLMax)), solidHalfBeam) + 2.0;
 
   return {
     capsule: {
@@ -216,6 +240,7 @@ export function extractHullShape(hullGroup, fallbackBox = null) {
     },
     hullMask: {
       stations,
+      lowerStations,
       swapXZ,
       zMin: maskLMin,
       zMax: maskLMax,
@@ -261,8 +286,11 @@ export function updateHullMaskSlot(slotIdx, hullGroup, hullMask, active = true) 
   uHullInvRow2[slotIdx].value.set(r20, r21, r22, r23);
 
   const st = hullMask.stations;
+  const lst = hullMask.lowerStations || st;
   uHullProf0[slotIdx].value.set(st[0], st[1], st[2], st[3]);
   uHullProf1[slotIdx].value.set(st[4], st[5], st[6], st[7]);
+  uHullLow0[slotIdx].value.set(lst[0], lst[1], lst[2], lst[3]);
+  uHullLow1[slotIdx].value.set(lst[4], lst[5], lst[6], lst[7]);
   uHullMeta[slotIdx].value.set(hullMask.zMin, hullMask.zMax, hullMask.yBottom, hullMask.yTop);
 
   _worldCenter.setFromMatrixPosition(hullGroup.matrixWorld);
@@ -276,6 +304,7 @@ export function updateHullMaskSlot(slotIdx, hullGroup, hullMask, active = true) 
   cpu.e[4] = r10; cpu.e[5] = r11; cpu.e[6] = r12; cpu.e[7] = r13;
   cpu.e[8] = r20; cpu.e[9] = r21; cpu.e[10] = r22; cpu.e[11] = r23;
   cpu.stations.set(st);
+  cpu.lowerStations.set(lst);
   cpu.zMin = hullMask.zMin;
   cpu.zMax = hullMask.zMax;
   cpu.yBottom = hullMask.yBottom;
@@ -311,14 +340,26 @@ export function appendHullDiscardCheck(worldPosNode = positionWorld) {
         () => {
           const p0 = uHullProf0[i];
           const p1 = uHullProf1[i];
+          const l0 = uHullLow0[i];
+          const l1 = uHullLow1[i];
           const s = t.mul(float(7.0));
-          const w = s.lessThan(float(1.0)).select(mix(p0.x, p0.y, s),
+          const wUp = s.lessThan(float(1.0)).select(mix(p0.x, p0.y, s),
             s.lessThan(float(2.0)).select(mix(p0.y, p0.z, s.sub(1.0)),
             s.lessThan(float(3.0)).select(mix(p0.z, p0.w, s.sub(2.0)),
             s.lessThan(float(4.0)).select(mix(p0.w, p1.x, s.sub(3.0)),
             s.lessThan(float(5.0)).select(mix(p1.x, p1.y, s.sub(4.0)),
             s.lessThan(float(6.0)).select(mix(p1.y, p1.z, s.sub(5.0)),
               mix(p1.z, p1.w, s.sub(6.0))))))));
+          const wLo = s.lessThan(float(1.0)).select(mix(l0.x, l0.y, s),
+            s.lessThan(float(2.0)).select(mix(l0.y, l0.z, s.sub(1.0)),
+            s.lessThan(float(3.0)).select(mix(l0.z, l0.w, s.sub(2.0)),
+            s.lessThan(float(4.0)).select(mix(l0.w, l1.x, s.sub(3.0)),
+            s.lessThan(float(5.0)).select(mix(l1.x, l1.y, s.sub(4.0)),
+            s.lessThan(float(6.0)).select(mix(l1.y, l1.z, s.sub(5.0)),
+              mix(l1.z, l1.w, s.sub(6.0))))))));
+          const ySpan = max(m.w.sub(m.z), float(0.01));
+          const vT = ly.sub(m.z).div(ySpan);
+          const w = mix(wLo, wUp, vT);
           If(abs(lx).lessThan(w), () => {
             Discard();
           });
@@ -348,7 +389,10 @@ export function isPointInsideAnyHull(wx, wy, wz) {
     const s = t * 7.0;
     const idx = Math.min(6, Math.floor(s));
     const f = s - idx;
-    const w = c.stations[idx] + (c.stations[idx + 1] - c.stations[idx]) * f;
+    const wUp = c.stations[idx] + (c.stations[idx + 1] - c.stations[idx]) * f;
+    const wLo = c.lowerStations[idx] + (c.lowerStations[idx + 1] - c.lowerStations[idx]) * f;
+    const vT = (ly - c.yBottom) / Math.max(0.01, c.yTop - c.yBottom);
+    const w = wLo + (wUp - wLo) * vT;
     if (Math.abs(lx) < w) return true;
   }
   return false;
