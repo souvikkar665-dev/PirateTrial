@@ -525,6 +525,7 @@ async function init() {
   const enemiesProxy = {
     toggleTargetLock: (p) => (enemies ? enemies.toggleTargetLock(p) : null),
     clearTargetLock: () => (enemies ? enemies.clearTargetLock() : false),
+    getLockedEnemy: () => (enemies ? enemies.getLockedEnemy() : null),
     getActiveEnemyBarInfo: (p) => (enemies ? enemies.getActiveEnemyBarInfo(p) : null),
     getReticleEnemies: (p) => (enemies ? enemies.getReticleEnemies(p) : []),
     getRadarBlips: () => (enemies ? enemies.getRadarBlips() : []),
@@ -558,10 +559,19 @@ async function init() {
     cannons.rebindShipCannons(updatedShip, muzzleData);
   });
 
-  // Connect player cannonball hits -> powder barrels, enemy ships, rocks & jungle trees
+  // Connect player cannonball hits + live target-lock reference -> powder barrels, enemy ships, rocks & trees
+  let lastOutOfRangeToast = -99;
   cannons.setCombatHooks({
     onVolleyFired: () => gameState.recordTutorialVolley(),
     getHeatedBonus: () => gameState.getHeatedShotBonus(),
+    getLockedTarget: () => enemiesProxy.getLockedEnemy(),
+    clearLockedTarget: () => enemiesProxy.clearTargetLock(),
+    onOutOfRange: (rangeM) => {
+      if (elapsedTime - lastOutOfRangeToast > 2.0) {
+        lastOutOfRangeToast = elapsedTime;
+        gameState.showToast(`Target out of range (${rangeM}m) — firing max arc`, 'warn', 1.8);
+      }
+    },
     onProjectileHitCheck: (proj, elapsed) => {
       if (world.checkBarrelHit(proj, elapsed, (blastPos, rad, dmg) => enemiesProxy.applySplashDamage(blastPos, rad, dmg, elapsed))) {
         return true;

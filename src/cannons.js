@@ -507,6 +507,8 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
       duration: 3.1,
       side: 'port',
     },
+    projPool: [],
+    tmpBallistic: { vx: 0, vy: 0, vz: 0, flightTime: 1.0, range: 0, angle: 0, outOfRange: false },
     tmpPos: new THREE.Vector3(),
     tmpDir: new THREE.Vector3(),
     tmpCamDesired: new THREE.Vector3(),
@@ -531,10 +533,60 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     cannon.recoil = 1.0;
 
     s.ship.hullGroup.updateMatrixWorld(true);
+    s.tmpPos.copy(cannon.muzzleAnchor.position);
     cannon.muzzleAnchor.getWorldPosition(s.tmpPos);
-    s.tmpDir.copy(cannon.localDir).transformDirection(s.ship.hullGroup.matrixWorld).normalize();
     const muzzlePos = s.tmpPos.clone();
-    const fireDir = s.tmpDir.clone();
+
+    // Check live target-lock reference shared with HUD (src/targeting.js -> enemiesProxy.getLockedEnemy)
+    const rawLocked = s.getLockedTarget ? s.getLockedTarget() : null;
+    const targetAlive = rawLocked && rawLocked.state === 'alive' && rawLocked.pivot;
+    let lockTarget = null;
+    if (targetAlive) {
+      const tPosCheck = rawLocked.pivot.position;
+      const distCheck = Math.hypot(tPosCheck.x - muzzlePos.x, tPosCheck.z - muzzlePos.z);
+      if (distCheck <= 420) {
+        lockTarget = rawLocked;
+      } else if (s.clearLockedTarget) {
+        s.clearLockedTarget();
+      }
+    }
+
+    const ammo = s.ammo;
+    const baseSpeed = ammo === 'heated' ? 42.0 : 38.0;
+    const maxLockedSpeed = ammo === 'heated' ? 62.0 : 58.0;
+    const shipVel = s.ship.getVelocity();
+
+    let fireDir;
+    let launchVx;
+    let launchVy;
+    let launchVz;
+    let projMaxAge = 5.0;
+
+    if (lockTarget) {
+      const solved = solveLockedBallisticVelocity(
+        muzzlePos.x,
+        muzzlePos.y,
+        muzzlePos.z,
+        lockTarget,
+        baseSpeed,
+        maxLockedSpeed,
+        s.tmpBallistic
+      );
+      launchVx = solved.vx + (Math.random() - 0.5) * 0.84;
+      launchVy = solved.vy + (Math.random() - 0.5) * 0.44;
+      launchVz = solved.vz + (Math.random() - 0.5) * 0.84;
+      fireDir = s.tmpDir.set(launchVx, launchVy, launchVz).normalize().clone();
+      projMaxAge = Math.max(5.5, solved.flightTime + 1.8);
+      if (solved.outOfRange && s.onOutOfRange) {
+        s.onOutOfRange(Math.round(solved.range), lockTarget);
+      }
+    } else {
+      s.tmpDir.copy(cannon.localDir).transformDirection(s.ship.hullGroup.matrixWorld).normalize();
+      fireDir = s.tmpDir.clone();
+      launchVx = fireDir.x * baseSpeed + shipVel.x * 0.45;
+      launchVy = fireDir.y * baseSpeed + (Math.random() - 0.5) * 1.1;
+      launchVz = fireDir.z * baseSpeed + shipVel.z * 0.45;
+    }
 
     // Physical hull recoil impulse
     if (cannon.side === 'port') s.ship.applyRecoilImpulse(0.085, 0.0);
@@ -697,12 +749,19 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
       });
     }
 
-    // 4. Ballistic Cannonball Projectile
-    const ammo = s.ammo;
-    const ball = new THREE.Mesh(s.shotGeo, ammo === 'heated' ? s.heatedShotMat : s.ironShotMat);
+    // 4. Pooled Ballistic Cannonball Projectile
+    const shotMat = ammo === 'heated' ? s.heatedShotMat : s.ironShotMat;
+    let ball;
+    if (s.projPool.length > 0) {
+      ball = s.projPool.pop();
+      ball.material = shotMat;
+      ball.visible = true;
+    } else {
+      ball = new THREE.Mesh(s.shotGeo, shotMat);
+      s.scene.add(ball);
+    }
     ball.position.copy(muzzlePos);
     ball.scale.setScalar(ammo === 'heated' ? 1.15 : 1.0);
-    s.scene.add(ball);
 
     const def = s.ship.shipDef;
     const heatedBonus = ammo === 'heated' && s.getHeatedBonus ? s.getHeatedBonus() : 0;
@@ -710,19 +769,14 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
       ammo === 'heated'
         ? (def?.damageHeated ?? 95) + heatedBonus
         : (def?.damageIron ?? 60);
-    const shipVel = s.ship.getVelocity();
-    const muzzleSpeed = ammo === 'heated' ? 42.0 : 38.0;
     s.projectiles.push({
       mesh: ball,
       pos: muzzlePos.clone(),
-      vel: new THREE.Vector3(
-        fireDir.x * muzzleSpeed + shipVel.x * 0.45,
-        fireDir.y * muzzleSpeed + (Math.random() - 0.5) * 1.1,
-        fireDir.z * muzzleSpeed + shipVel.z * 0.45
-      ),
+      vel: new THREE.Vector3(launchVx, launchVy, launchVz),
       ammo,
       damage,
       age: 0,
+      maxAge: projMaxAge,
       trailTimer: 0,
     });
 
@@ -1027,10 +1081,13 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     setOptimized: (flag) => {
       _state.optimized = !!flag;
     },
-    setCombatHooks: ({ onProjectileHitCheck, onVolleyFired, getHeatedBonus } = {}) => {
+    setCombatHooks: ({ onProjectileHitCheck, onVolleyFired, getHeatedBonus, getLockedTarget, clearLockedTarget, onOutOfRange } = {}) => {
       _state.onProjectileHitCheck = onProjectileHitCheck || null;
       _state.onVolleyFired = onVolleyFired || null;
       _state.getHeatedBonus = getHeatedBonus || null;
+      _state.getLockedTarget = getLockedTarget || null;
+      _state.clearLockedTarget = clearLockedTarget || null;
+      _state.onOutOfRange = onOutOfRange || null;
     },
     getState: () => ({
       ammo: _state.ammo,
@@ -1233,18 +1290,20 @@ export function updateCannons(dt, elapsedTime) {
     }
 
     if (s.onProjectileHitCheck && s.onProjectileHitCheck(p, elapsedTime)) {
-      s.scene.remove(p.mesh);
+      p.mesh.visible = false;
+      s.projPool.push(p.mesh);
       s.projectiles.splice(i, 1);
       continue;
     }
 
     const waveY = getWaveHeightAt(p.pos.x, p.pos.z, elapsedTime);
-    if (p.pos.y <= waveY || p.age > 5.0) {
+    if (p.pos.y <= waveY || p.age > (p.maxAge ?? 5.0)) {
       if (p.pos.y <= waveY) {
         p.pos.y = waveY;
         spawnOceanSplash(s.scene, p.pos, 0.75, p.ammo === 'heated' ? 0xffaa55 : 0xd8ecff);
       }
-      s.scene.remove(p.mesh);
+      p.mesh.visible = false;
+      s.projPool.push(p.mesh);
       s.projectiles.splice(i, 1);
     }
   }
@@ -1306,6 +1365,64 @@ export function getCannonHUDState() {
     actionCamEnabled: _state.actionCamEnabled,
     reloadTime: rt,
   };
+}
+
+// Zero-allocation dynamic ballistic lead + parabolic elevation solver for target-locked shots.
+// Uses low-angle exact quadratic root over range-scaled speed so close shots stay crisp/flat
+// while medium-to-long shots arc high over the waves and lead by real flight time R/(v*cos(θ)).
+function solveLockedBallisticVelocity(mx, my, mz, target, baseSpeed, maxSpeed, out) {
+  const tPos = target.pivot ? target.pivot.position : target.position;
+  const tVelX = target.velocity ? target.velocity.x : (target.forward ? target.forward.x * (target.speed || 0) : 0);
+  const tVelZ = target.velocity ? target.velocity.z : (target.forward ? target.forward.z * (target.speed || 0) : 0);
+  const aimY = tPos.y + (target.dimensions?.height ? target.dimensions.height * 0.22 : 3.6);
+
+  let flightT = Math.hypot(tPos.x - mx, tPos.z - mz) / Math.max(1.0, baseSpeed);
+  let dx = tPos.x - mx;
+  let dz = tPos.z - mz;
+  let dy = aimY - my;
+  let R = Math.max(0.5, Math.hypot(dx, dz));
+  let speed = baseSpeed;
+  let angle = 0.25;
+  let outOfRange = false;
+
+  for (let iter = 0; iter < 4; iter++) {
+    const px = tPos.x + tVelX * flightT;
+    const pz = tPos.z + tVelZ * flightT;
+    dx = px - mx;
+    dz = pz - mz;
+    R = Math.max(0.5, Math.hypot(dx, dz));
+    dy = aimY - my;
+
+    // Conservatively raise speed with range so medium/long shots arc visibly instead of flattening
+    const needSpeed = Math.sqrt(GRAVITY * (R + Math.abs(dy)) * 1.15);
+    speed = THREE.MathUtils.clamp(needSpeed, baseSpeed, maxSpeed);
+
+    const v2 = speed * speed;
+    const disc = v2 * v2 - GRAVITY * (GRAVITY * R * R + 2.0 * dy * v2);
+    if (disc >= 0) {
+      outOfRange = false;
+      const tanTheta = (v2 - Math.sqrt(disc)) / (GRAVITY * R);
+      angle = Math.atan(tanTheta);
+    } else {
+      // Beyond max ballistic range: optimal max-range launch angle ~45° adjusted for vertical delta
+      outOfRange = true;
+      angle = THREE.MathUtils.clamp(Math.PI * 0.25 + 0.5 * Math.atan2(dy, R), 0.55, 0.92);
+    }
+
+    const vHoriz = Math.max(0.5, speed * Math.cos(angle));
+    flightT = Math.min(7.5, R / vHoriz);
+  }
+
+  const invR = 1.0 / Math.max(0.5, R);
+  const vHoriz = speed * Math.cos(angle);
+  out.vx = dx * invR * vHoriz;
+  out.vy = speed * Math.sin(angle);
+  out.vz = dz * invR * vHoriz;
+  out.flightTime = flightT;
+  out.range = R;
+  out.angle = angle;
+  out.outOfRange = outOfRange;
+  return out;
 }
 
 // Helper reusing fire logic cleanly from updateCannons

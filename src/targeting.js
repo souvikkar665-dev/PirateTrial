@@ -126,6 +126,19 @@ export function createTargeting(enemies, gameState, getPlayerPos) {
       const width = window.innerWidth;
       const height = window.innerHeight;
 
+      // Keep T/X lock synced with range: clear cleanly if target sinks or leaves 420m lock range
+      const lockedRef = enemies.getLockedEnemy ? enemies.getLockedEnemy() : null;
+      if (lockedRef && lockedRef.pivot) {
+        const lDist = Math.hypot(
+          lockedRef.pivot.position.x - playerPos.x,
+          lockedRef.pivot.position.z - playerPos.z
+        );
+        if (lDist > 420) {
+          enemies.clearTargetLock();
+          gameState.showToast('Target out of lock range', 'info', 1.6);
+        }
+      }
+
       // ── 1. Top-Center Engaged Enemy Warship Boss Bar ──
       const info = enemies.getActiveEnemyBarInfo(playerPos);
       if (barEl) {
