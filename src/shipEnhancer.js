@@ -26,6 +26,7 @@ import {
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { safeLoadAsset, createFallbackShipGltf } from './safeLoad.js';
+import { extractHullShape } from './hullMask.js';
 
 const _gltfCache = new Map();
 let _loader = null;
@@ -828,6 +829,9 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     lanternHDRs,
   });
 
+  hullTiltGroup.updateMatrixWorld(true);
+  const hullShape = extractHullShape(hullTiltGroup, normalizedBox);
+
   const dispose = () => {
     hullTiltGroup.traverse((obj) => {
       if (obj.isMesh) {
@@ -844,6 +848,8 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     hullGroup: hullTiltGroup,
     hullMesh: primaryHull,
     hullLocalBox: normalizedBox,
+    capsule: hullShape.capsule,
+    hullMask: hullShape.hullMask,
     clippedPedestal,
     seatOffsetY: modelRoot.userData.seatOffsetY,
     hullHeight: modelRoot.userData.hullHeight,

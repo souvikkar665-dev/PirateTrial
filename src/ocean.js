@@ -41,6 +41,7 @@ import {
   vec4,
 } from 'three/tsl';
 import { createOceanFFT, FFT_CASCADES } from './oceanFFT.js';
+import { appendHullDiscardCheck } from './hullMask.js';
 
 /**
  * Compatibility metadata kept exported for external modules.
@@ -145,6 +146,7 @@ export function createShipWakeRibbon(scene, options = {}) {
       0.0,
       float(0.88)
     );
+    appendHullDiscardCheck();
     return vec4(litCol, alpha);
   });
 
@@ -233,10 +235,12 @@ export function createShipWakeRibbon(scene, options = {}) {
   const sFade = smoothstep(float(0.0), float(0.14), sAge).mul(float(1.0).sub(smoothstep(float(0.42), float(1.0), sAge)));
   const sSpeedGate = smoothstep(float(1.2), float(6.0), uSpraySpeed);
   const sprayLit = mix(color(0x889cab), color(0xe4effa), uLightBoost.mul(0.85)).mul(float(0.62).add(uLightBoost.mul(1.2)));
-  sprayMat.fragmentNode = vec4(
-    sprayLit,
-    clamp(sMask.mul(sFade).mul(sSpeedGate).mul(0.32).mul(uFoamGain), float(0.0), float(0.55))
-  );
+  const sprayFrag = Fn(() => {
+    const a = clamp(sMask.mul(sFade).mul(sSpeedGate).mul(0.32).mul(uFoamGain), float(0.0), float(0.55));
+    appendHullDiscardCheck();
+    return vec4(sprayLit, a);
+  });
+  sprayMat.fragmentNode = sprayFrag();
 
   const sprayMesh = new THREE.InstancedMesh(sprayGeo, sprayMat, SPRAY_COUNT);
   sprayMesh.name = `${options.name || 'Wake'}_Spray`;
@@ -809,6 +813,7 @@ export function createOcean(sunDirection, options = {}) {
       const fogD = camDist.mul(uFogDensity);
       const hazeFactor = float(1.0).sub(exp(fogD.mul(fogD).negate()));
       const finalCol = mix(waterCol, uFogColor, clamp(hazeFactor, float(0.0), float(1.0)));
+      appendHullDiscardCheck();
       return vec4(finalCol, float(1.0));
     })();
 

@@ -4,7 +4,7 @@ import { setupEnvironment } from './environment.js';
 import { createOcean } from './ocean.js';
 import { loadShip } from './ship.js';
 import { createStorm } from './storm.js';
-import { updateSplashes } from './splash.js';
+import { updateSplashes, spawnOceanSplash } from './splash.js';
 import { initCannons, updateCannons, getCannonHUDState } from './cannons.js';
 import { createPostProcessing } from './postprocessing.js';
 import { createWorld } from './world.js';
@@ -14,6 +14,8 @@ import { createTargeting } from './targeting.js';
 import { initInput, isHeld, onAction, blurActiveElement } from './input.js';
 import { createGameState, PLAYER_SHIPS, HARBOR_DOCK_POS } from './gameState.js';
 import { detectGPUAndProfile } from './gpuProfile.js';
+import { createCollisionManager } from './collision.js';
+import { updateHullMaskSlot } from './hullMask.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Matches upgraded 174px medallion SVG geometry (r=74 outer, r=59.5 inner)
@@ -384,22 +386,86 @@ async function init() {
     onProgress: (label) => setLoadingLabel(label),
     onBarrelExplosion: (pos) => cannons.spawnExternalBurst(pos, 1.85, 0, true),
   });
-  ship.setCollisionResolver(world.resolveIslandCollision);
+  ship.setCollisionResolver(null);
   ocean.setObstacles(world.getOceanObstacles());
   ocean.setHarborLamps(world.getHarborLampPositions());
-  ship.setOnRockImpactCallback((impactPos, impactSpeed) => {
-    cannons.spawnDebrisBurst(impactPos, 'wood');
+
+  // Solid capsule-vs-land + capsule-vs-capsule collision manager with brief camera shake,
+  // sound, splash, splinters, and 1.5 s per-pair damage cooldown.
+  let shakeIntensity = 0;
+  const _shakeOffset = new THREE.Vector3();
+  const _impactVec = new THREE.Vector3();
+  const _splashVec = new THREE.Vector3();
+  const triggerImpactFeedback = (impactPos, impactSpeed, includeShake = false) => {
+    _impactVec.set(impactPos.x, impactPos.y, impactPos.z);
+    cannons.spawnDebrisBurst(_impactVec, 'wood');
+    _splashVec.set(impactPos.x, ocean.sampleHeight(impactPos.x, impactPos.z), impactPos.z);
+    spawnOceanSplash(scene, _splashVec, Math.min(1.15, 0.45 + impactSpeed * 0.04), 0xd8ecff);
     storm.playRockCrunch(impactSpeed);
-    ship.applyRecoilImpulse((Math.random() > 0.5 ? 1 : -1) * Math.min(0.22, impactSpeed * 0.025), -0.06);
-    if (gameState.state.mode === 'main' && !gameState.state.inSafeZone && impactSpeed > 3.2) {
-      const dmg = Math.max(8, Math.round(impactSpeed * 4.5));
-      const dead = gameState.damagePlayer(dmg, elapsedTime);
-      gameState.showToast(`Hull scraped rocks! -${dmg} HP`, 'warn', 2.0);
-      if (dead) respawnAtHarbor();
-    } else if (impactSpeed > 4.0) {
-      gameState.showToast('Watch the jagged rocks!', 'warn', 1.8);
+    if (includeShake) {
+      shakeIntensity = Math.min(1.15, Math.max(shakeIntensity, impactSpeed * 0.052));
     }
+  };
+
+  const collisionManager = createCollisionManager(world.landGrid, {
+    onShipLandImpact(shipObj, impactSpeed, dmg, impactPos, nx, nz) {
+      const isPlayer = shipObj.id === 'player';
+      triggerImpactFeedback(impactPos, impactSpeed, isPlayer);
+      if (isPlayer) {
+        ship.applyRecoilImpulse((nx * shipObj.forward.z - nz * shipObj.forward.x) * Math.min(0.22, impactSpeed * 0.025), -0.06);
+        if (dmg > 0 && !gameState.state.inSafeZone) {
+          const dead = gameState.damagePlayer(dmg, elapsedTime);
+          gameState.showToast(`Hull struck rocks! -${dmg} HP`, 'warn', 2.0);
+          if (dead) respawnAtHarbor();
+        } else if (impactSpeed > 4.0) {
+          gameState.showToast('Watch the jagged rocks!', 'warn', 1.8);
+        }
+      } else if (dmg > 0 && enemies) {
+        _impactVec.set(impactPos.x, impactPos.y, impactPos.z);
+        enemies.applyCollisionDamage(shipObj, dmg, _impactVec, elapsedTime);
+      }
+    },
+    onShipShipImpact(a, b, closingSpeed, dmgA, dmgB, impactPos, nx, nz) {
+      const involvesPlayer = a.id === 'player' || b.id === 'player';
+      triggerImpactFeedback(impactPos, closingSpeed, involvesPlayer);
+      if (involvesPlayer) {
+        const playerObj = a.id === 'player' ? a : b;
+        const otherObj = a.id === 'player' ? b : a;
+        const pDmg = a.id === 'player' ? dmgA : dmgB;
+        const eDmg = a.id === 'player' ? dmgB : dmgA;
+        const sign = a.id === 'player' ? 1 : -1;
+        ship.applyRecoilImpulse(sign * (nx * playerObj.forward.z - nz * playerObj.forward.x) * Math.min(0.24, closingSpeed * 0.025), -0.07);
+        if (pDmg > 0 && !gameState.state.inSafeZone) {
+          const dead = gameState.damagePlayer(pDmg, elapsedTime);
+          gameState.showToast(`Ship collision! -${pDmg} HP`, 'warn', 2.0);
+          if (dead) respawnAtHarbor();
+        }
+        if (eDmg > 0 && enemies) {
+          _impactVec.set(impactPos.x, impactPos.y, impactPos.z);
+          enemies.applyCollisionDamage(otherObj, eDmg, _impactVec, elapsedTime);
+        }
+      } else if (enemies) {
+        _impactVec.set(impactPos.x, impactPos.y, impactPos.z);
+        if (dmgA > 0) enemies.applyCollisionDamage(a, dmgA, _impactVec, elapsedTime);
+        if (dmgB > 0) enemies.applyCollisionDamage(b, dmgB, _impactVec, elapsedTime);
+      }
+    },
   });
+
+  const playerColAdapter = {
+    id: 'player',
+    get position() { return ship.position; },
+    get forward() { return ship.getMotionState().forward; },
+    get velocity() { return ship.getMotionState().velocity; },
+    get speed() { return ship.getSpeed(); },
+    set speed(v) { ship.setSpeed(v); },
+    get maxSpeed() { return ship.shipDef.maxSpeed ?? 13.5; },
+    get maxHp() { return gameState.state.maxHp; },
+    get mass() { return gameState.state.maxHp; },
+    get capsule() { return ship.capsule; },
+    get beam() { return ship.dimensions.beam; },
+    get length() { return ship.dimensions.length; },
+  };
 
   // Precompile scene & ocean shaders in OPTIMIZED profile to eliminate first-frame/combat stutters
   if (gpuProfile.isOptimized() && renderer.compileAsync) {
@@ -614,7 +680,28 @@ async function init() {
       gameState.enterMainWorld('complete');
     }
 
-    if (enemies) enemies.update(delta, elapsedTime, camera, ship, respawnAtHarbor);
+    if (enemies) enemies.update(delta, elapsedTime, camera, ship, respawnAtHarbor, { externalCollisions: true });
+
+    // Unified solid capsule-vs-land + capsule-vs-capsule resolution (player + all enemies)
+    collisionManager.resolveAllCollisions(playerColAdapter, enemies ? enemies.enemies : [], elapsedTime, delta);
+
+    // Sync camera tracking & hull masks with post-collision positions (zero 1-frame lag)
+    _shipDelta.subVectors(ship.position, prevShipPos);
+    if (_shipDelta.lengthSq() > 1e-8) {
+      camera.position.add(_shipDelta);
+      controls.target.add(_shipDelta);
+      prevShipPos.copy(ship.position);
+    }
+    updateHullMaskSlot(0, ship.hullGroup, ship.hullMask, true);
+    if (enemies) {
+      for (const e of enemies.enemies) {
+        if (e.state === 'alive' || (e.state === 'sinking' && e.sinkTimer < 0.35)) {
+          e.hullGroup.updateMatrixWorld(true);
+          updateHullMaskSlot(e.id + 1, e.hullGroup, e.hullMask, true);
+        }
+      }
+    }
+
     controls.update();
 
     // Update Top-Center AAA Enemy Boss Bar (with delayed ghost drain) + 3D-Projected Reticles
@@ -848,7 +935,22 @@ async function init() {
       hitMarker.hidden = true;
     }
 
-    postProcessing.render();
+    if (shakeIntensity > 0.005) {
+      _shakeOffset.set(
+        (Math.random() - 0.5) * shakeIntensity,
+        (Math.random() - 0.5) * shakeIntensity * 0.7,
+        (Math.random() - 0.5) * shakeIntensity
+      );
+      camera.position.add(_shakeOffset);
+      controls.target.add(_shakeOffset);
+      postProcessing.render();
+      camera.position.sub(_shakeOffset);
+      controls.target.sub(_shakeOffset);
+      shakeIntensity *= Math.exp(-delta * 7.5);
+    } else {
+      shakeIntensity = 0;
+      postProcessing.render();
+    }
 
     if (!firstFrameRendered) {
       firstFrameRendered = true;

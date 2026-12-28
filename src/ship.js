@@ -16,6 +16,7 @@ import { loadEnhancedShip } from './shipEnhancer.js';
 import { TUTORIAL_SHIP_DEF } from './gameState.js';
 import { initInput, isHeld } from './input.js';
 import { safeLoadAsset, createFallbackShipGltf } from './safeLoad.js';
+import { extractHullShape, updateHullMaskSlot } from './hullMask.js';
 
 const TUTORIAL_TARGET_LENGTH = 35;
 const GHOST_NAME_RE = /ghost|trail|ribbon|aura|spirit|vfx|effect|water|wake|flare|flashlight|beam|quad/i;
@@ -300,11 +301,14 @@ async function buildTutorialShipVisual() {
   } else {
     hullLocalBox.set(new THREE.Vector3(-5.7, 0, -17.5), new THREE.Vector3(5.7, 27, 17.5));
   }
+  const hullShape = extractHullShape(hullTiltGroup, hullLocalBox);
 
   return {
     hullGroup: hullTiltGroup,
     hullMesh,
     hullLocalBox,
+    capsule: hullShape.capsule,
+    hullMask: hullShape.hullMask,
     dimensions: {
       length: Math.max(scaledSize.x, scaledSize.z),
       beam: Math.min(scaledSize.x, scaledSize.z),
@@ -428,6 +432,15 @@ export async function loadShip(scene, initialOptions = {}) {
     },
     get collisionRadius() {
       return collisionRadius;
+    },
+    get capsule() {
+      return currentVisual.capsule;
+    },
+    get hullMask() {
+      return currentVisual.hullMask;
+    },
+    setSpeed(v) {
+      speed = v;
     },
     setCollisionResolver(fn) {
       collisionResolver = fn;
@@ -623,6 +636,7 @@ export async function loadShip(scene, initialOptions = {}) {
       currentVisual.hullGroup.rotation.x = currentPitch + recoilPitch;
       currentVisual.hullGroup.rotation.z = currentRoll + recoilRoll;
       currentVisual.hullGroup.updateMatrixWorld(true);
+      updateHullMaskSlot(0, currentVisual.hullGroup, currentVisual.hullMask, true);
 
       deltaPos.subVectors(shipPivot.position, prevPos);
       velocity.y = delta > 0 ? deltaPos.y / delta : 0;

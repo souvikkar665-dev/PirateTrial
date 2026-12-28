@@ -4,6 +4,7 @@ import { spawnOceanSplash } from './splash.js';
 import { loadEnhancedShip } from './shipEnhancer.js';
 import { ENEMY_TIERS, HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
 import { runWithConcurrency } from './safeLoad.js';
+import { updateHullMaskSlot } from './hullMask.js';
 
 const GRAVITY = 14.5;
 
@@ -106,6 +107,7 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       def,
       spec,
       pivot,
+      position: pivot.position,
       hullGroup: visual.hullGroup,
       wakeRibbon,
       lanterns: visual.lanterns,
@@ -114,6 +116,20 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       portAnchors,
       starboardAnchors,
       dimensions: visual.dimensions,
+      capsule: visual.capsule,
+      hullMask: visual.hullMask,
+      mass: def.maxHp,
+      maxSpeed: def.maxSpeed,
+      beam: visual.dimensions.beam,
+      length: visual.dimensions.length,
+      velocity: new THREE.Vector3(),
+      avoidSide: 1,
+      avoidTimer: 0,
+      recoverTimer: 0,
+      recoverDir: 1,
+      stuckTimer: 0,
+      stuckAnchorX: spec.x,
+      stuckAnchorZ: spec.z,
       hitRadius: Math.max(8.5, visual.dimensions.length * 0.42),
       collisionRadius: Math.max(6.8, visual.dimensions.beam * 0.65),
       hp: def.maxHp,
@@ -282,6 +298,10 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
     enemies,
     checkProjectileHit,
     applySplashDamage,
+    applyCollisionDamage(enemy, dmg, impactPos, elapsedTime) {
+      if (!enemy || dmg <= 0) return;
+      damageEnemy(enemy, dmg, impactPos, elapsedTime);
+    },
     toggleTargetLock,
     clearTargetLock,
     getLockedEnemy: () => (lockedEnemy && lockedEnemy.state === 'alive' ? lockedEnemy : null),
@@ -399,14 +419,18 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
       }
       return _hullContactsOut;
     },
-    update(dt, elapsedTime, camera, playerShip, onPlayerDefeated) {
+    update(dt, elapsedTime, camera, playerShip, onPlayerDefeated, options = null) {
       latestElapsed = elapsedTime;
       const playerPos = playerShip.position;
       const inMainMode = gameState.state.mode === 'main';
+      const externalCollisions = !!options?.externalCollisions;
+      const queryLandSDF = world.queryLandSDF || null;
+      const _aiSdf = { dist: 999, nx: 0, nz: 1 };
 
       for (const e of enemies) {
         if (e.state === 'respawning') {
           if (e.hpEl) e.hpEl.hidden = true;
+          updateHullMaskSlot(e.id + 1, null, null, false);
           e.respawnTimer -= dt;
           if (e.respawnTimer <= 0) {
             e.state = 'alive';
@@ -415,6 +439,10 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
             e.hullGroup.rotation.set(0, 0, 0);
             e.pivot.visible = true;
             e.wakeRibbon.reset();
+            e.recoverTimer = 0;
+            e.stuckTimer = 0;
+            e.stuckAnchorX = e.spec.x;
+            e.stuckAnchorZ = e.spec.z;
           }
           continue;
         }
@@ -428,6 +456,9 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
           e.pivot.position.y = wy - t * e.dimensions.height * 0.72;
           e.hullGroup.rotation.z = e.sinkSide * t * 0.75;
           e.hullGroup.rotation.x = -t * 0.25;
+          e.hullGroup.updateMatrixWorld(true);
+          // Let seawater naturally flood inside hull once ship starts going under
+          updateHullMaskSlot(e.id + 1, e.hullGroup, e.hullMask, e.sinkTimer < 0.35);
           e.smokeTimer -= dt;
           if (e.smokeTimer <= 0) {
             e.smokeTimer = 0.55;
@@ -446,11 +477,12 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
             e.state = 'respawning';
             e.respawnTimer = e.def.isBoss ? 55 : 32;
             e.pivot.visible = false;
+            updateHullMaskSlot(e.id + 1, null, null, false);
           }
           continue;
         }
 
-        // ── Alive Naval AI Steering ──
+        // ── Alive Naval AI Steering + Obstacle Avoidance + Stuck Recovery ──
         const dxP = playerPos.x - e.pivot.position.x;
         const dzP = playerPos.z - e.pivot.position.z;
         const distP = Math.hypot(dxP, dzP);
@@ -472,7 +504,7 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
           e.patrolAngle += dt * 0.14;
         }
 
-        // Keep enemies completely outside Harbor Safe Zone (radius + 14 buffer)
+        // Keep enemies completely outside Harbor Safe Zone (radius + 24 buffer)
         const hx = e.pivot.position.x - HARBOR_DOCK_POS.x;
         const hz = e.pivot.position.z - HARBOR_DOCK_POS.z;
         const hDist = Math.hypot(hx, hz);
@@ -481,20 +513,95 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
           targetZ = HARBOR_DOCK_POS.z + (hz / hDist) * (HARBOR_SAFE_RADIUS + 90);
         }
 
-        const desiredHeading = Math.atan2(targetX - e.pivot.position.x, targetZ - e.pivot.position.z);
+        let desiredHeading = Math.atan2(targetX - e.pivot.position.x, targetZ - e.pivot.position.z);
+
+        // Stuck-recovery detection (reverse & turn away from cliff/ship if blocked < 2.2 m over 1.8 s)
+        if (e.recoverTimer > 0) {
+          e.recoverTimer -= dt;
+          if (queryLandSDF) {
+            queryLandSDF(e.pivot.position.x, e.pivot.position.z, _aiSdf);
+            desiredHeading = Math.atan2(_aiSdf.nx, _aiSdf.nz);
+          } else {
+            desiredHeading = e.heading + e.recoverDir * 1.1;
+          }
+          desiredSpeed = -e.def.maxSpeed * 0.35;
+        } else {
+          e.stuckTimer += dt;
+          if (e.stuckTimer >= 1.8) {
+            const moved = Math.hypot(e.pivot.position.x - e.stuckAnchorX, e.pivot.position.z - e.stuckAnchorZ);
+            e.stuckAnchorX = e.pivot.position.x;
+            e.stuckAnchorZ = e.pivot.position.z;
+            e.stuckTimer = 0;
+            if (moved < 2.2) {
+              e.recoverTimer = 1.45;
+              e.recoverDir = Math.random() > 0.5 ? 1 : -1;
+            }
+          }
+
+          // Land/rock/pier SDF whisker look-ahead steering
+          if (e.avoidTimer > 0) e.avoidTimer -= dt;
+          if (queryLandSDF) {
+            const clearMargin = (e.capsule?.radius || e.collisionRadius) + 15.0;
+            const dNear = queryLandSDF(e.pivot.position.x + e.forward.x * 28, e.pivot.position.z + e.forward.z * 28);
+            const dFar = queryLandSDF(e.pivot.position.x + e.forward.x * 52, e.pivot.position.z + e.forward.z * 52);
+            if (dNear < clearMargin || dFar < clearMargin * 1.15) {
+              if (e.avoidTimer <= 0) {
+                const lAng = e.heading + 0.62;
+                const rAng = e.heading - 0.62;
+                const dLeft = queryLandSDF(e.pivot.position.x + Math.sin(lAng) * 40, e.pivot.position.z + Math.cos(lAng) * 40);
+                const dRight = queryLandSDF(e.pivot.position.x + Math.sin(rAng) * 40, e.pivot.position.z + Math.cos(rAng) * 40);
+                e.avoidSide = dLeft >= dRight ? 1 : -1;
+                e.avoidTimer = 0.7;
+              }
+              const urgency = THREE.MathUtils.clamp(1.0 - Math.min(dNear, dFar) / (clearMargin * 1.2), 0.35, 1.0);
+              desiredHeading = e.heading + e.avoidSide * (0.75 + urgency * 0.65);
+              if (dNear < clearMargin * 0.55) desiredSpeed *= 0.68;
+            }
+          }
+
+          // Ship-to-ship obstacle steering around player & sibling warships
+          for (const other of enemies) {
+            if (other === e || other.state !== 'alive') continue;
+            const ox = other.pivot.position.x - e.pivot.position.x;
+            const oz = other.pivot.position.z - e.pivot.position.z;
+            const fwdDot = ox * e.forward.x + oz * e.forward.z;
+            if (fwdDot > 4 && fwdDot < 54) {
+              const sideDot = ox * e.port.x + oz * e.port.z;
+              const lane = (e.capsule?.radius || 6) + (other.capsule?.radius || 6) + 12;
+              if (Math.abs(sideDot) < lane) {
+                desiredHeading = e.heading + (sideDot >= 0 ? -0.85 : 0.85);
+                break;
+              }
+            }
+          }
+          if (distP < 50 && distP > 8) {
+            const fwdDot = dxP * e.forward.x + dzP * e.forward.z;
+            if (fwdDot > 4) {
+              const sideDot = dxP * e.port.x + dzP * e.port.z;
+              const lane = (e.capsule?.radius || 6) + (playerShip.capsule?.radius || 6) + 10;
+              if (Math.abs(sideDot) < lane) {
+                desiredHeading = e.heading + (sideDot >= 0 ? -0.9 : 0.9);
+              }
+            }
+          }
+        }
+
         let diff = desiredHeading - e.heading;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        const maxTurn = e.def.turnRate * dt;
+        const maxTurn = e.def.turnRate * (e.recoverTimer > 0 ? 1.4 : 1.0) * dt;
         e.heading += THREE.MathUtils.clamp(diff, -maxTurn, maxTurn);
         e.speed += (desiredSpeed - e.speed) * (1 - Math.exp(-dt * 1.4));
 
         e.forward.set(Math.sin(e.heading), 0, Math.cos(e.heading));
         e.port.set(Math.cos(e.heading), 0, -Math.sin(e.heading));
-        e.pivot.position.x += e.forward.x * e.speed * dt;
-        e.pivot.position.z += e.forward.z * e.speed * dt;
+        e.velocity.set(e.forward.x * e.speed, 0, e.forward.z * e.speed);
+        e.pivot.position.x += e.velocity.x * dt;
+        e.pivot.position.z += e.velocity.z * dt;
 
-        world.resolveIslandCollision(e.pivot.position, e.collisionRadius, null);
+        if (!externalCollisions) {
+          world.resolveIslandCollision(e.pivot.position, e.collisionRadius, null);
+        }
 
         // True 4-point wave-probe naval buoyancy, pitch & roll (zero levitation!)
         const px = e.pivot.position.x;
@@ -520,6 +627,8 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
         e.pivot.rotation.y = e.heading;
         e.hullGroup.rotation.x = e.curPitch;
         e.hullGroup.rotation.z = e.curRoll;
+        e.hullGroup.updateMatrixWorld(true);
+        updateHullMaskSlot(e.id + 1, e.hullGroup, e.hullMask, true);
 
         e.wakeRibbon.update(elapsedTime, dt, e.pivot.position, e.forward, e.port, e.speed, e.def.maxSpeed);
 

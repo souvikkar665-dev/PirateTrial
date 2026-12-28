@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { attribute, vec4 } from 'three/tsl';
+import { attribute, color, float, Fn, texture, uniform, uv, vec4 } from 'three/tsl';
 import { getWaveHeightAt } from './ocean.js';
+import { appendHullDiscardCheck, isPointInsideAnyHull } from './hullMask.js';
 
 const GRAVITY = 26.0;
 const STREAK_TIME = 0.035;
@@ -271,15 +272,22 @@ export function spawnOceanSplash(scene, position, scale = 1.0, flashColor = 0xd8
   }
 
   // ── Stage 4: Organic Churning Surface Foam Patch (y = waveHeight + 0.08, 3.5s) ──
-  const foamMat = new THREE.MeshBasicMaterial({
-    map: getFoamTexture(),
-    color: 0xcfe0ec,
+  const uFoamOpacity = uniform(0.72);
+  const foamTex = getFoamTexture();
+  const foamMat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
-    opacity: 0.72,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -2,
   });
+  const foamFrag = Fn(() => {
+    const t = texture(foamTex, uv());
+    const col = t.rgb.mul(color(0xcfe0ec));
+    const a = t.a.mul(uFoamOpacity);
+    appendHullDiscardCheck();
+    return vec4(col, a);
+  });
+  foamMat.fragmentNode = foamFrag();
   const foamMesh = new THREE.Mesh(getFoamGeometry(), foamMat);
   const foamStartSize = 5.4 * scale;
   const foamEndSize = 16.5 * scale;
@@ -305,7 +313,7 @@ export function spawnOceanSplash(scene, position, scale = 1.0, flashColor = 0xd8
     posAttr, colAttr, alphaAttr,
     lineGeo, lineMat, lines,
     mistSprites,
-    foamMesh, foamMat, foamStartSize, foamEndSize,
+    foamMesh, foamMat, uFoamOpacity, foamStartSize, foamEndSize,
   });
 }
 
@@ -347,7 +355,8 @@ export function updateSplashes(dt, elapsedTime) {
         const heightAboveWave = s.py[i] - waveY;
         const lifeNorm = 1.0 - s.age / s.maxLife;
         const waveFade = Math.max(0, Math.min(1, (heightAboveWave + 0.65) / 1.25));
-        const headAlpha = Math.max(0, lifeNorm) * waveFade * 0.72;
+        const inHull = isPointInsideAnyHull(s.px[i], s.py[i], s.pz[i]);
+        const headAlpha = inHull ? 0 : Math.max(0, lifeNorm) * waveFade * 0.72;
 
         if (headAlpha > 0.005) anyVisible = true;
 
@@ -387,7 +396,6 @@ export function updateSplashes(dt, elapsedTime) {
         Math.min(1, s.age / 0.14) * Math.pow(Math.max(0, 1 - mistT), 1.4);
       const mistAlpha = 0.11 * mistFade;
       for (const m of s.mistSprites) {
-        m.sprite.visible = true;
         m.sprite.position.x += m.vx * dt;
         m.sprite.position.y += m.vy * dt;
         m.sprite.position.z += m.vz * dt;
@@ -395,6 +403,7 @@ export function updateSplashes(dt, elapsedTime) {
         const sz = m.startSize + (m.endSize - m.startSize) * mistT;
         m.sprite.scale.set(sz, sz * 0.92, 1);
         m.sprite.material.opacity = mistAlpha;
+        m.sprite.visible = !isPointInsideAnyHull(m.sprite.position.x, m.sprite.position.y, m.sprite.position.z);
       }
     } else {
       for (const m of s.mistSprites) m.sprite.visible = false;
@@ -408,6 +417,6 @@ export function updateSplashes(dt, elapsedTime) {
     s.foamMesh.scale.set(sz, 1, sz);
     const foamIn = Math.min(1, s.age / 0.12);
     const foamOut = Math.pow(Math.max(0, 1 - foamT), 1.65);
-    s.foamMat.opacity = 0.72 * foamIn * foamOut;
+    s.uFoamOpacity.value = 0.72 * foamIn * foamOut;
   }
 }

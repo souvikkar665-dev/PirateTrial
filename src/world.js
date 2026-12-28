@@ -26,6 +26,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { getWaveHeightAt } from './ocean.js';
 import { spawnOceanSplash } from './splash.js';
 import { HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
+import { buildLandCollisionGrid } from './collision.js';
 import {
   safeLoadAsset,
   runWithConcurrency,
@@ -874,6 +875,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
   ];
 
   const rockColliders = [];
+  const rockShapes = [];
   const treeColliders = [];
   const surfMistSprites = [];
   const surfTex = createSurfMistTexture();
@@ -944,6 +946,10 @@ export async function createWorld(scene, gameState, hooks = {}) {
         sx, sy, sz,
       });
       rockColliders.push({ x: wx, z: wz, r: 9.0 + sx * 3.4, isl });
+      const cBox = cliffGeo?.boundingBox;
+      const cHalfX = cBox ? Math.max(4.0, (cBox.max.x - cBox.min.x) * 0.44 * sx) : 7.5 + sx * 2.5;
+      const cHalfZ = cBox ? Math.max(4.0, (cBox.max.z - cBox.min.z) * 0.44 * sz) : 7.5 + sz * 2.5;
+      rockShapes.push({ x: wx, z: wz, rx: cHalfX, rz: cHalfZ, ry: cliffTransforms[cliffTransforms.length - 1].ry });
       placed++;
     }
 
@@ -967,6 +973,9 @@ export async function createWorld(scene, gameState, hooks = {}) {
       });
       if (dist > isl.radius * 0.68) {
         rockColliders.push({ x: wx, z: wz, r: 3.4 + s * 1.2, isl });
+        const bBox = boulderGeo?.boundingBox;
+        const bR = bBox ? Math.max(2.6, Math.max(bBox.max.x - bBox.min.x, bBox.max.z - bBox.min.z) * 0.42 * s) : 3.2 + s * 1.1;
+        rockShapes.push({ x: wx, z: wz, r: bR });
       }
       placed++;
     }
@@ -1495,6 +1504,37 @@ export async function createWorld(scene, gameState, hooks = {}) {
     }
   }
 
+  const pierDockRect = (() => {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    harborGroup.updateMatrixWorld(true);
+    for (const pObj of [mainPier, pierEnd]) {
+      if (!pObj) continue;
+      const b = new THREE.Box3().setFromObject(pObj);
+      if (b.min.x < minX) minX = b.min.x;
+      if (b.max.x > maxX) maxX = b.max.x;
+      if (b.min.z < minZ) minZ = b.min.z;
+      if (b.max.z > maxZ) maxZ = b.max.z;
+    }
+    if (!Number.isFinite(minX)) {
+      return { x: harborGroup.position.x, z: harborGroup.position.z + 2.0, halfW: 3.6, halfL: 28.0 };
+    }
+    return {
+      x: (minX + maxX) * 0.5,
+      z: (minZ + maxZ) * 0.5,
+      halfW: Math.max(3.2, (maxX - minX) * 0.5),
+      halfL: Math.max(20.0, (maxZ - minZ) * 0.5),
+    };
+  })();
+
+  // Built ONCE at loading from real island heightfields, cliff/boulder footprints, and pier rect
+  const landGrid = buildLandCollisionGrid({
+    islands,
+    horizonMountains,
+    getGroundHeight: getIslandGroundHeight,
+    rockShapes,
+    dockRect: pierDockRect,
+  });
+
   // ── Golden Safe-Zone Mooring Ring (radius 48) ──
   const ringGeo = new THREE.RingGeometry(HARBOR_SAFE_RADIUS - 0.85, HARBOR_SAFE_RADIUS + 0.85, 64);
   ringGeo.rotateX(-Math.PI / 2);
@@ -1762,6 +1802,8 @@ export async function createWorld(scene, gameState, hooks = {}) {
   return {
     worldGroup,
     islands,
+    landGrid,
+    queryLandSDF: landGrid.queryLandSDF,
     harborDockPos: HARBOR_DOCK_POS,
     harborSafeRadius: HARBOR_SAFE_RADIUS,
     resolveIslandCollision,
