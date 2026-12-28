@@ -3,11 +3,31 @@
  * Harbor Safe Zone rules, and combat lock tracking.
  */
 
+import {
+  PLAYER_COMBAT_BALANCE,
+  computeHeatedCrateBonus,
+  computePlayerIncomingDamage,
+  resolvePlayerCombatProfile,
+} from './config/playerCombatBalance.js';
+
 export const HARBOR_DOCK_POS = { x: 0, z: -150 };
 export const HARBOR_SAFE_RADIUS = 48;
 export const COMBAT_LOCK_SECONDS = 5.0;
 
-export const TUTORIAL_SHIP_DEF = {
+function applyPlayerCombatProfile(def) {
+  const p = resolvePlayerCombatProfile(def);
+  return {
+    ...def,
+    combatBand: p.band,
+    maxHp: p.maxHp,
+    armor: p.armor,
+    damageIron: p.damageIron,
+    damageHeated: p.damageHeated,
+    reloadTime: p.reloadTime,
+  };
+}
+
+export const TUTORIAL_SHIP_DEF = applyPlayerCombatProfile({
   id: 'tutorial_ghost',
   name: 'Cursed Starter Wreck',
   tier: 0,
@@ -30,7 +50,7 @@ export const TUTORIAL_SHIP_DEF = {
   lanternIntensity: 18,
   isTutorial: true,
   role: 'Tutorial Ship',
-};
+});
 
 export const PLAYER_SHIPS = [
   {
@@ -186,7 +206,7 @@ export const PLAYER_SHIPS = [
     statAgility: 32,
     role: 'Colossal Flagship',
   },
-];
+].map(applyPlayerCombatProfile);
 
 export const ENEMY_TIERS = [
   {
@@ -315,12 +335,13 @@ export function createGameState() {
     currentShipDef: TUTORIAL_SHIP_DEF,
     hp: TUTORIAL_SHIP_DEF.maxHp,
     maxHp: TUTORIAL_SHIP_DEF.maxHp,
+    armor: TUTORIAL_SHIP_DEF.armor ?? 0,
     gold: 0,
     kills: 0,
     stormFury: 0,
     inSafeZone: false,
     lastCombatTime: -999,
-    heatedBonus: 12,
+    heatedBonus: PLAYER_COMBAT_BALANCE.baseHeatedBonus,
     tutorial: {
       distanceSailed: 0,
       sailTime: 0,
@@ -369,16 +390,26 @@ export function createGameState() {
       return state.mode === 'main' && state.inSafeZone && !this.isInCombat(elapsedTime);
     },
     setActiveShip(shipDef, restoreFullHp = true) {
-      state.currentShipDef = shipDef;
+      const resolved = applyPlayerCombatProfile(shipDef);
+      state.currentShipDef = resolved;
       const ratio = state.maxHp > 0 ? state.hp / state.maxHp : 1;
-      state.maxHp = shipDef.maxHp;
-      state.hp = restoreFullHp ? shipDef.maxHp : Math.max(1, Math.round(shipDef.maxHp * ratio));
+      state.maxHp = resolved.maxHp;
+      state.armor = resolved.armor ?? 0;
+      state.hp = restoreFullHp ? resolved.maxHp : Math.max(1, Math.round(resolved.maxHp * ratio));
     },
-    damagePlayer(amount, elapsedTime) {
+    damagePlayer(amount, elapsedTime, armorScale = 1.0) {
       if (state.inSafeZone) return false;
       state.lastCombatTime = elapsedTime;
-      state.hp = Math.max(0, state.hp - amount);
+      const finalDmg =
+        armorScale > 0
+          ? computePlayerIncomingDamage(amount, state.armor, armorScale)
+          : Math.max(0, Math.round(amount));
+      if (finalDmg <= 0) return false;
+      state.hp = Math.max(0, state.hp - finalDmg);
       return state.hp <= 0;
+    },
+    getHeatedShotBonus() {
+      return computeHeatedCrateBonus(state.heatedBonus);
     },
     healPlayer(fraction) {
       const gained = Math.round(state.maxHp * fraction);

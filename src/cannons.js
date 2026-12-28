@@ -705,7 +705,11 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     s.scene.add(ball);
 
     const def = s.ship.shipDef;
-    const damage = ammo === 'heated' ? (def?.damageHeated ?? 95) : (def?.damageIron ?? 60);
+    const heatedBonus = ammo === 'heated' && s.getHeatedBonus ? s.getHeatedBonus() : 0;
+    const damage =
+      ammo === 'heated'
+        ? (def?.damageHeated ?? 95) + heatedBonus
+        : (def?.damageIron ?? 60);
     const shipVel = s.ship.getVelocity();
     const muzzleSpeed = ammo === 'heated' ? 42.0 : 38.0;
     s.projectiles.push({
@@ -1023,9 +1027,10 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     setOptimized: (flag) => {
       _state.optimized = !!flag;
     },
-    setCombatHooks: ({ onProjectileHitCheck, onVolleyFired } = {}) => {
+    setCombatHooks: ({ onProjectileHitCheck, onVolleyFired, getHeatedBonus } = {}) => {
       _state.onProjectileHitCheck = onProjectileHitCheck || null;
       _state.onVolleyFired = onVolleyFired || null;
+      _state.getHeatedBonus = getHeatedBonus || null;
     },
     getState: () => ({
       ammo: _state.ammo,

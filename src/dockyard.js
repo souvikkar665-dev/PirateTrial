@@ -1,4 +1,5 @@
 import { PLAYER_SHIPS, HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
+import { PLAYER_COMBAT_BALANCE } from './config/playerCombatBalance.js';
 import { onAction, blurActiveElement } from './input.js';
 
 /**
@@ -53,7 +54,7 @@ export function createDockyard(gameState, ship, hooks = {}) {
     gridEl.innerHTML = '';
 
     PLAYER_SHIPS.forEach((def, idx) => {
-      const armorPct = Math.round((def.maxHp / 3000) * 100);
+      const armorPct = Math.min(100, Math.round((def.maxHp / PLAYER_COMBAT_BALANCE.shipyardArmorBarMaxHp) * 100));
       const cannonPct = Math.round((def.cannonsPerSide / 8) * 100);
 
       const card = document.createElement('button');

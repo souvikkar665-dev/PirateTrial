@@ -457,7 +457,7 @@ async function init() {
       if (isPlayer) {
         ship.applyRecoilImpulse((nx * shipObj.forward.z - nz * shipObj.forward.x) * Math.min(0.22, impactSpeed * 0.025), -0.06);
         if (dmg > 0 && !gameState.state.inSafeZone) {
-          const dead = gameState.damagePlayer(dmg, elapsedTime);
+          const dead = gameState.damagePlayer(dmg, elapsedTime, 0.0);
           gameState.showToast(`Hull struck rocks! -${dmg} HP`, 'warn', 2.0);
           if (dead) respawnAtHarbor();
         } else if (impactSpeed > 4.0) {
@@ -479,7 +479,7 @@ async function init() {
         const sign = a.id === 'player' ? 1 : -1;
         ship.applyRecoilImpulse(sign * (nx * playerObj.forward.z - nz * playerObj.forward.x) * Math.min(0.24, closingSpeed * 0.025), -0.07);
         if (pDmg > 0 && !gameState.state.inSafeZone) {
-          const dead = gameState.damagePlayer(pDmg, elapsedTime);
+          const dead = gameState.damagePlayer(pDmg, elapsedTime, 0.0);
           gameState.showToast(`Ship collision! -${pDmg} HP`, 'warn', 2.0);
           if (dead) respawnAtHarbor();
         }
@@ -561,6 +561,7 @@ async function init() {
   // Connect player cannonball hits -> powder barrels, enemy ships, rocks & jungle trees
   cannons.setCombatHooks({
     onVolleyFired: () => gameState.recordTutorialVolley(),
+    getHeatedBonus: () => gameState.getHeatedShotBonus(),
     onProjectileHitCheck: (proj, elapsed) => {
       if (world.checkBarrelHit(proj, elapsed, (blastPos, rad, dmg) => enemiesProxy.applySplashDamage(blastPos, rad, dmg, elapsed))) {
         return true;
