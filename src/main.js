@@ -16,6 +16,7 @@ import { createGameState, PLAYER_SHIPS, HARBOR_DOCK_POS } from './gameState.js';
 import { detectGPUAndProfile } from './gpuProfile.js';
 import { createCollisionManager } from './collision.js';
 import { updateHullMaskSlot } from './hullMask.js';
+import { createSpyglass } from './spyglass.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Matches upgraded 174px medallion SVG geometry (r=74 outer, r=59.5 inner)
@@ -201,6 +202,7 @@ async function init() {
   const cannons = initCannons(scene, ship, camera, controls, storm.audioCtx, storm.masterCompressor);
   cannons.setOptimized(gpuProfile.isOptimized());
   const postProcessing = createPostProcessing(renderer, scene, camera);
+  const spyglass = createSpyglass(camera, controls, postProcessing, gameState);
 
   // Compact FPS / Frame-Time + GPU Detection + Auto / High / Optimized Profile widget
   let perfFpsEl = null;
@@ -705,10 +707,10 @@ async function init() {
       gameState.recordTutorialSail(Math.hypot(_shipDelta.x, _shipDelta.z), delta, ship.hasMoveInput());
     }
 
-    // Smooth keyboard zoom (+/-) read cleanly from centralized input router
+    // Smooth keyboard zoom (+/-) read cleanly from centralized input router (paused while spyglass owns zoom)
     const zoomInHeld = isHeld('Equal', 'NumpadAdd');
     const zoomOutHeld = isHeld('Minus', 'NumpadSubtract');
-    if (!gameState.state.shipyardOpen && (zoomInHeld || zoomOutHeld)) {
+    if (!gameState.state.shipyardOpen && !spyglass.isActive() && (zoomInHeld || zoomOutHeld)) {
       zoomOffset.subVectors(camera.position, controls.target);
       const dist = zoomOffset.length();
       const zoomDir = (zoomOutHeld ? 1 : 0) - (zoomInHeld ? 1 : 0);
@@ -756,7 +758,9 @@ async function init() {
       }
     }
 
-    controls.update();
+    if (!spyglass.isControllingCamera()) {
+      controls.update();
+    }
 
     // Update Top-Center AAA Enemy Boss Bar (with delayed ghost drain) + 3D-Projected Reticles
     targeting.update(delta, camera, ship.position);
@@ -989,6 +993,8 @@ async function init() {
       hitMarker.hidden = true;
     }
 
+    spyglass.update(delta, elapsedTime, ship, lightning, shakeIntensity, scene);
+
     if (shakeIntensity > 0.005) {
       _shakeOffset.set(
         (Math.random() - 0.5) * shakeIntensity,
@@ -997,13 +1003,17 @@ async function init() {
       );
       camera.position.add(_shakeOffset);
       controls.target.add(_shakeOffset);
+      const swayed = spyglass.applyRenderSway();
       postProcessing.render();
+      if (swayed) spyglass.removeRenderSway();
       camera.position.sub(_shakeOffset);
       controls.target.sub(_shakeOffset);
       shakeIntensity *= Math.exp(-delta * 7.5);
     } else {
       shakeIntensity = 0;
+      const swayed = spyglass.applyRenderSway();
       postProcessing.render();
+      if (swayed) spyglass.removeRenderSway();
     }
 
     if (!firstFrameRendered) {

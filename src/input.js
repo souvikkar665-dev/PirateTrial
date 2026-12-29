@@ -45,6 +45,7 @@ const ACTION_BY_CODE = {
   KeyX: 'clearTarget',
   Escape: 'escape',
   KeyC: 'toggleActionCam',
+  KeyV: 'toggleSpyglass',
   KeyB: 'toggleShipyard',
   Tab: 'skipTutorial',
   Enter: 'confirm',
@@ -75,8 +76,18 @@ function blurButtonFocus() {
   }
 }
 
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+}
+
 function onKeyDown(e) {
   const code = e.code;
+
+  if (isTypingTarget(e.target)) {
+    return;
+  }
 
   if (PREVENT_DEFAULT_CODES.has(code)) {
     e.preventDefault();

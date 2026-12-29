@@ -1,580 +1,488 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Stormy Voyage — Pirate Naval Adventure</title>
-    <link rel="icon" href="data:," />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700;800;900&family=Inter:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
-    <link rel="stylesheet" href="/src/style.css" />
-  </head>
-  <body>
-    <canvas id="scene-canvas"></canvas>
 
-    <!-- Shared Triple-Layer Inline SVG Filters, 3D Brass/Mahogany Gradients & Embossed Symbols -->
-    <svg id="ui-svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
-      <defs>
-        <!-- Bold Sumi-e Ink-Splash & Watercolor Dry-Brush Displacement Filter -->
-        <filter id="sumi-ink-filter" x="-22%" y="-22%" width="144%" height="144%">
-          <feTurbulence
-            type="fractalNoise"
-            baseFrequency="0.032 0.058"
-            numOctaves="4"
-            seed="13"
-            result="inkNoise"
-          />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="inkNoise"
-            scale="13"
-            xChannelSelector="R"
-            yChannelSelector="G"
-          />
-        </filter>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stormy Voyage — Pirate Naval Adventure</title>
+  <link rel="icon" href="data:," />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700;800;900&family=Inter:wght@400;500;600;700&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
 
-        <!-- Burnt-Edge Aged Parchment Fibrous Grain -->
-        <filter id="parchment-grain" x="0%" y="0%" width="100%" height="100%">
-          <feTurbulence
-            type="fractalNoise"
-            baseFrequency="0.72 0.96"
-            numOctaves="3"
-            seed="9"
-            result="fibers"
-          />
-          <feColorMatrix
-            type="matrix"
-            values="0.26 0 0 0 0.05  0 0.20 0 0 0.03  0 0 0.13 0 0.02  0 0 0 0.28 0"
-          />
-        </filter>
+<body>
+  <canvas id="scene-canvas"></canvas>
 
-        <!-- Deep 3D-Beveled Antique Brass Metallic Gradients -->
-        <linearGradient id="brass-bezel-3d" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#f7e096" />
-          <stop offset="18%" stop-color="#d8b048" />
-          <stop offset="44%" stop-color="#8b6621" />
-          <stop offset="68%" stop-color="#e8c86a" />
-          <stop offset="86%" stop-color="#6b4b14" />
-          <stop offset="100%" stop-color="#2e1d06" />
-        </linearGradient>
+  <!-- Shared Triple-Layer Inline SVG Filters, 3D Brass/Mahogany Gradients & Embossed Symbols -->
+  <svg id="ui-svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      <!-- Bold Sumi-e Ink-Splash & Watercolor Dry-Brush Displacement Filter -->
+      <filter id="sumi-ink-filter" x="-22%" y="-22%" width="144%" height="144%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.032 0.058" numOctaves="4" seed="13" result="inkNoise" />
+        <feDisplacementMap in="SourceGraphic" in2="inkNoise" scale="13" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
 
-        <linearGradient id="brass-inner-lip" x1="15%" y1="0%" x2="85%" y2="100%">
-          <stop offset="0%" stop-color="#fff0b8" />
-          <stop offset="32%" stop-color="#c49836" />
-          <stop offset="68%" stop-color="#5c3f11" />
-          <stop offset="100%" stop-color="#261805" />
-        </linearGradient>
+      <!-- Burnt-Edge Aged Parchment Fibrous Grain -->
+      <filter id="parchment-grain" x="0%" y="0%" width="100%" height="100%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.72 0.96" numOctaves="3" seed="9" result="fibers" />
+        <feColorMatrix type="matrix" values="0.26 0 0 0 0.05  0 0.20 0 0 0.03  0 0 0.13 0 0.02  0 0 0 0.28 0" />
+      </filter>
 
-        <radialGradient id="hub-brass-3d" cx="34%" cy="28%" r="72%">
-          <stop offset="0%" stop-color="#fff2bf" />
-          <stop offset="28%" stop-color="#e6be58" />
-          <stop offset="62%" stop-color="#8f681f" />
-          <stop offset="88%" stop-color="#452d08" />
-          <stop offset="100%" stop-color="#1e1204" />
-        </radialGradient>
+      <!-- Deep 3D-Beveled Antique Brass Metallic Gradients -->
+      <linearGradient id="brass-bezel-3d" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#f7e096" />
+        <stop offset="18%" stop-color="#d8b048" />
+        <stop offset="44%" stop-color="#8b6621" />
+        <stop offset="68%" stop-color="#e8c86a" />
+        <stop offset="86%" stop-color="#6b4b14" />
+        <stop offset="100%" stop-color="#2e1d06" />
+      </linearGradient>
 
-        <!-- Thick Carved Mahogany & Oiled Oak Wood-Grain Gradients -->
-        <linearGradient id="mahogany-spoke-3d" x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stop-color="#160c06" />
-          <stop offset="24%" stop-color="#4d2e17" />
-          <stop offset="46%" stop-color="#784926" />
-          <stop offset="72%" stop-color="#3b2110" />
-          <stop offset="100%" stop-color="#120904" />
-        </linearGradient>
+      <linearGradient id="brass-inner-lip" x1="15%" y1="0%" x2="85%" y2="100%">
+        <stop offset="0%" stop-color="#fff0b8" />
+        <stop offset="32%" stop-color="#c49836" />
+        <stop offset="68%" stop-color="#5c3f11" />
+        <stop offset="100%" stop-color="#261805" />
+      </linearGradient>
 
-        <radialGradient id="mahogany-rim-3d" cx="46%" cy="40%" r="60%">
-          <stop offset="56%" stop-color="#140b05" />
-          <stop offset="70%" stop-color="#3d2412" />
-          <stop offset="80%" stop-color="#7d4c27" />
-          <stop offset="89%" stop-color="#4a2b14" />
-          <stop offset="96%" stop-color="#241308" />
-          <stop offset="100%" stop-color="#0d0703" />
-        </radialGradient>
+      <radialGradient id="hub-brass-3d" cx="34%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="#fff2bf" />
+        <stop offset="28%" stop-color="#e6be58" />
+        <stop offset="62%" stop-color="#8f681f" />
+        <stop offset="88%" stop-color="#452d08" />
+        <stop offset="100%" stop-color="#1e1204" />
+      </radialGradient>
 
-        <!-- Thick Glowing 3D Concentric Arc Gradients -->
-        <linearGradient id="hp-gold-3d" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#ffeda0" />
-          <stop offset="42%" stop-color="#d4af37" />
-          <stop offset="78%" stop-color="#9e7420" />
-          <stop offset="100%" stop-color="#e8c35a" />
-        </linearGradient>
+      <!-- Thick Carved Mahogany & Oiled Oak Wood-Grain Gradients -->
+      <linearGradient id="mahogany-spoke-3d" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#160c06" />
+        <stop offset="24%" stop-color="#4d2e17" />
+        <stop offset="46%" stop-color="#784926" />
+        <stop offset="72%" stop-color="#3b2110" />
+        <stop offset="100%" stop-color="#120904" />
+      </linearGradient>
 
-        <linearGradient id="fury-arc-3d" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#1898c8" />
-          <stop offset="48%" stop-color="#4ce6ff" />
-          <stop offset="100%" stop-color="#ffca5e" />
-        </linearGradient>
+      <radialGradient id="mahogany-rim-3d" cx="46%" cy="40%" r="60%">
+        <stop offset="56%" stop-color="#140b05" />
+        <stop offset="70%" stop-color="#3d2412" />
+        <stop offset="80%" stop-color="#7d4c27" />
+        <stop offset="89%" stop-color="#4a2b14" />
+        <stop offset="96%" stop-color="#241308" />
+        <stop offset="100%" stop-color="#0d0703" />
+      </radialGradient>
 
-        <linearGradient id="reload-ember-3d" x1="0%" y1="100%" x2="0%" y2="0%">
-          <stop offset="0%" stop-color="#7c280b" />
-          <stop offset="46%" stop-color="#f28c28" />
-          <stop offset="100%" stop-color="#ffe899" />
-        </linearGradient>
+      <!-- Thick Glowing 3D Concentric Arc Gradients -->
+      <linearGradient id="hp-gold-3d" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#ffeda0" />
+        <stop offset="42%" stop-color="#d4af37" />
+        <stop offset="78%" stop-color="#9e7420" />
+        <stop offset="100%" stop-color="#e8c35a" />
+      </linearGradient>
 
-        <radialGradient id="astrolabe-face-3d" cx="44%" cy="38%" r="62%">
-          <stop offset="0%" stop-color="#2d261b" />
-          <stop offset="46%" stop-color="#161411" />
-          <stop offset="82%" stop-color="#0b0c0e" />
-          <stop offset="100%" stop-color="#040507" />
-        </radialGradient>
+      <linearGradient id="fury-arc-3d" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#1898c8" />
+        <stop offset="48%" stop-color="#4ce6ff" />
+        <stop offset="100%" stop-color="#ffca5e" />
+      </linearGradient>
 
-        <!-- Embossed Skull & Crossbones Emblem -->
-        <symbol id="icon-skull-crossbones" viewBox="0 0 32 32">
-          <path
-            d="M4.2 26.2 26.2 4.2l2.1 2.1-22 22zM27.8 26.2 5.8 4.2 3.7 6.3l22 22z"
-            fill="#a37c2d"
-            stroke="#2a1904"
-            stroke-width="0.6"
-          />
-          <path
-            d="M16 4.2c-4.7 0-8.1 3.3-8.1 7.8 0 2.6 1.2 4.8 3.1 6.1v2.6c0 .8.6 1.4 1.4 1.4h1v1.8h1.5v-1.8h2.2v1.8h1.5v-1.8h1c.8 0 1.4-.6 1.4-1.4v-2.6c1.9-1.3 3.1-3.5 3.1-6.1 0-4.5-3.4-7.8-8.1-7.8zm-3.1 10.3a1.9 1.9 0 1 1 0-3.8 1.9 1.9 0 0 1 0 3.8zm3.1 2.5-1-1.9h2l-1 1.9zm3.1-2.5a1.9 1.9 0 1 1 0-3.8 1.9 1.9 0 0 1 0 3.8z"
-            fill="currentColor"
-            stroke="#261504"
-            stroke-width="0.7"
-          />
-        </symbol>
+      <linearGradient id="reload-ember-3d" x1="0%" y1="100%" x2="0%" y2="0%">
+        <stop offset="0%" stop-color="#7c280b" />
+        <stop offset="46%" stop-color="#f28c28" />
+        <stop offset="100%" stop-color="#ffe899" />
+      </linearGradient>
 
-        <!-- Ammo Cannonball Emblem -->
-        <symbol id="icon-cannonball" viewBox="0 0 24 24">
-          <circle cx="12" cy="12" r="7.8" fill="currentColor" />
-          <circle cx="9.2" cy="9.0" r="2.3" fill="rgba(255,255,255,0.48)" />
-        </symbol>
-      </defs>
+      <radialGradient id="astrolabe-face-3d" cx="44%" cy="38%" r="62%">
+        <stop offset="0%" stop-color="#2d261b" />
+        <stop offset="46%" stop-color="#161411" />
+        <stop offset="82%" stop-color="#0b0c0e" />
+        <stop offset="100%" stop-color="#040507" />
+      </radialGradient>
+
+      <!-- Embossed Skull & Crossbones Emblem -->
+      <symbol id="icon-skull-crossbones" viewBox="0 0 32 32">
+        <path d="M4.2 26.2 26.2 4.2l2.1 2.1-22 22zM27.8 26.2 5.8 4.2 3.7 6.3l22 22z" fill="#a37c2d" stroke="#2a1904"
+          stroke-width="0.6" />
+        <path
+          d="M16 4.2c-4.7 0-8.1 3.3-8.1 7.8 0 2.6 1.2 4.8 3.1 6.1v2.6c0 .8.6 1.4 1.4 1.4h1v1.8h1.5v-1.8h2.2v1.8h1.5v-1.8h1c.8 0 1.4-.6 1.4-1.4v-2.6c1.9-1.3 3.1-3.5 3.1-6.1 0-4.5-3.4-7.8-8.1-7.8zm-3.1 10.3a1.9 1.9 0 1 1 0-3.8 1.9 1.9 0 0 1 0 3.8zm3.1 2.5-1-1.9h2l-1 1.9zm3.1-2.5a1.9 1.9 0 1 1 0-3.8 1.9 1.9 0 0 1 0 3.8z"
+          fill="currentColor" stroke="#261504" stroke-width="0.7" />
+      </symbol>
+
+      <!-- Ammo Cannonball Emblem -->
+      <symbol id="icon-cannonball" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="7.8" fill="currentColor" />
+        <circle cx="9.2" cy="9.0" r="2.3" fill="rgba(255,255,255,0.48)" />
+      </symbol>
+    </defs>
+  </svg>
+
+  <!-- 3D-Projected Floating World-Space Enemy Reticles & Mini HP Bars -->
+  <div id="world-reticle-layer" aria-hidden="true"></div>
+  <div id="enemy-hp-overlay" aria-hidden="true" hidden></div>
+
+  <!-- Center Hit Marker -->
+  <div id="hit-marker" hidden aria-hidden="true"></div>
+
+  <!-- Filmic Bottom Vignette Depth Layer -->
+  <div id="bottom-vignette" aria-hidden="true"></div>
+
+  <!-- ═══ TOP-CENTER AAA UNREAL ENGINE ENEMY WARSHIP BOSS BAR ═══ -->
+  <div id="enemy-target-bar" aria-live="polite" aria-label="Engaged Enemy Warship">
+    <!-- Layer 1: Jagged Black Sumi-e Ink-Splatter & Dry-Brush SVG Silhouette -->
+    <svg class="layer-ink enemy-ink-svg" viewBox="0 0 560 104" preserveAspectRatio="none" aria-hidden="true">
+      <path
+        d="M14,28 L52,18 L112,22 L195,12 L286,19 L378,10 L468,20 L542,16 L552,48 L544,82 L478,89 L384,82 L292,92 L198,84 L106,90 L38,80 L8,58 Z"
+        fill="rgba(4,5,8,0.96)" />
+      <path d="M28,15 L192,8 L368,14 L524,10" fill="none" stroke="rgba(235,212,158,0.42)" stroke-width="2.2"
+        stroke-linecap="round" />
+      <path d="M46,93 L228,87 L412,94 L518,86" fill="none" stroke="rgba(218,52,38,0.48)" stroke-width="2.0"
+        stroke-linecap="round" />
     </svg>
 
-    <!-- 3D-Projected Floating World-Space Enemy Reticles & Mini HP Bars -->
-    <div id="world-reticle-layer" aria-hidden="true"></div>
-    <div id="enemy-hp-overlay" aria-hidden="true" hidden></div>
+    <!-- Layer 2: 3D-Beveled Tarnished Brass & Iron Frame with Corner Skull Medallion -->
+    <div class="layer-bezel enemy-brass-frame">
+      <span class="frame-rivet fr-tl"></span>
+      <span class="frame-rivet fr-tr"></span>
+      <span class="frame-rivet fr-bl"></span>
+      <span class="frame-rivet fr-br"></span>
 
-    <!-- Center Hit Marker -->
-    <div id="hit-marker" hidden aria-hidden="true"></div>
-
-    <!-- Filmic Bottom Vignette Depth Layer -->
-    <div id="bottom-vignette" aria-hidden="true"></div>
-
-    <!-- ═══ TOP-CENTER AAA UNREAL ENGINE ENEMY WARSHIP BOSS BAR ═══ -->
-    <div id="enemy-target-bar" aria-live="polite" aria-label="Engaged Enemy Warship">
-      <!-- Layer 1: Jagged Black Sumi-e Ink-Splatter & Dry-Brush SVG Silhouette -->
-      <svg class="layer-ink enemy-ink-svg" viewBox="0 0 560 104" preserveAspectRatio="none" aria-hidden="true">
-        <path
-          d="M14,28 L52,18 L112,22 L195,12 L286,19 L378,10 L468,20 L542,16 L552,48 L544,82 L478,89 L384,82 L292,92 L198,84 L106,90 L38,80 L8,58 Z"
-          fill="rgba(4,5,8,0.96)"
-        />
-        <path
-          d="M28,15 L192,8 L368,14 L524,10"
-          fill="none"
-          stroke="rgba(235,212,158,0.42)"
-          stroke-width="2.2"
-          stroke-linecap="round"
-        />
-        <path
-          d="M46,93 L228,87 L412,94 L518,86"
-          fill="none"
-          stroke="rgba(218,52,38,0.48)"
-          stroke-width="2.0"
-          stroke-linecap="round"
-        />
-      </svg>
-
-      <!-- Layer 2: 3D-Beveled Tarnished Brass & Iron Frame with Corner Skull Medallion -->
-      <div class="layer-bezel enemy-brass-frame">
-        <span class="frame-rivet fr-tl"></span>
-        <span class="frame-rivet fr-tr"></span>
-        <span class="frame-rivet fr-bl"></span>
-        <span class="frame-rivet fr-br"></span>
-
-        <div class="layer-live enemy-bar-inner">
-          <div class="enemy-crest-wrap">
-            <svg class="enemy-skull-icon" aria-hidden="true"><use href="#icon-skull-crossbones" /></svg>
-          </div>
-          <div class="enemy-bar-body">
-            <div class="enemy-meta-row">
-              <div class="enemy-title-group">
-                <span id="enemy-tier-label" class="enemy-tier">TIER I RAIDER</span>
-                <span id="enemy-name-label" class="enemy-name">Crimson Corsair Cutter</span>
-              </div>
-              <span class="enemy-right-meta">
-                <span id="enemy-lock-tag" class="enemy-lock-tag" hidden>LOCKED</span>
-                <span id="enemy-dist-label" class="enemy-dist">0m</span>
-              </span>
-            </div>
-
-            <!-- Layer 3: Thick Crimson-Ember Liquid HP Bar + Delayed White/Gold Damage-Drain Ghost Bar -->
-            <div class="enemy-hp-track">
-              <div id="enemy-hp-ghost" class="enemy-hp-ghost"></div>
-              <div id="enemy-hp-fill" class="enemy-hp-fill"></div>
-              <div class="enemy-hp-segments" aria-hidden="true">
-                <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
-              </div>
-              <span id="enemy-hp-text" class="enemy-hp-text">450 / 450</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Subtle Dock Prompt & Diegetic Toasts -->
-    <div id="dock-prompt" hidden></div>
-    <div id="toast-banner" hidden></div>
-
-    <!-- ═══ SUMI-E INK-SPLASH & BURNT-EDGE PARCHMENT TUTORIAL CARD ═══ -->
-    <div id="tutorial-card" aria-label="Tutorial Objectives">
-      <svg class="layer-ink tut-ink-svg" viewBox="0 0 540 138" preserveAspectRatio="none" aria-hidden="true">
-        <path
-          d="M12,24 L68,12 L152,18 L244,8 L342,16 L438,9 L518,22 L530,68 L520,118 L442,129 L336,120 L238,131 L132,122 L42,128 L10,92 Z"
-          fill="rgba(4,5,8,0.96)"
-        />
-        <path
-          d="M24,13 L188,8 L354,13 L504,10"
-          fill="none"
-          stroke="rgba(240,214,148,0.52)"
-          stroke-width="2.4"
-          stroke-linecap="round"
-        />
-        <path
-          d="M36,129 L210,124 L388,130 L506,123"
-          fill="none"
-          stroke="rgba(255,255,255,0.22)"
-          stroke-width="1.6"
-          stroke-linecap="round"
-        />
-      </svg>
-
-      <div class="layer-bezel tut-brass-frame">
-        <div class="plaque-parchment-grain" aria-hidden="true"></div>
-        <div class="tut-head">
-          <span class="tut-tag">STORM TRIAL</span>
-          <button id="skip-tutorial-btn" type="button" tabindex="-1">
-            Skip Tutorial &rarr; Open World <kbd>Tab</kbd>
-          </button>
-        </div>
-        <ul class="tut-steps">
-          <li id="tut-step-sail"><span class="tut-check"></span> Sail &amp; steer with <kbd>WASD</kbd> + drag the Helm or orbit 360&deg;</li>
-          <li id="tut-step-fire"><span class="tut-check"></span> Fire <kbd>K</kbd>/<kbd>L</kbd>/<kbd>Space</kbd> at red powder barrels ahead</li>
-          <li id="tut-step-dock"><span class="tut-check"></span> Moor inside the golden Harbor Dock beacon ring</li>
-        </ul>
-      </div>
-    </div>
-
-    <!-- ═══ BOTTOM-LEFT: Heavy 3D Brass & Ink-Splashed Full 2-Row Controls Grid ═══ -->
-    <div id="keybind-strip" class="hud-reveal hud-reveal-1" aria-label="Controls">
-      <svg class="layer-ink keybind-ink-svg" viewBox="0 0 640 82" preserveAspectRatio="none" aria-hidden="true">
-        <path
-          d="M8,16 L84,8 L210,14 L348,6 L496,13 L626,10 L634,46 L622,74 L488,78 L322,72 L156,79 L28,72 L6,44 Z"
-          fill="rgba(3,5,8,0.95)"
-        />
-        <path
-          d="M22,9 L246,7 L462,11 L612,8"
-          fill="none"
-          stroke="rgba(232,198,103,0.44)"
-          stroke-width="1.8"
-          stroke-linecap="round"
-        />
-      </svg>
-      <div class="layer-bezel keybind-brass-plate">
-        <div class="plaque-parchment-grain" aria-hidden="true"></div>
-        <div class="layer-live keybind-grid">
-          <div class="keybind-row">
-            <span class="kb-cat">SAIL</span>
-            <span><kbd>WASD</kbd> Sail &amp; Steer</span>
-            <span class="kb-sep"></span>
-            <span><kbd>Drag</kbd> 360&deg; Orbit</span>
-            <span class="kb-sep"></span>
-            <span><kbd>Scroll / +/-</kbd> Zoom</span>
-            <span class="kb-sep"></span>
-            <span><kbd>C</kbd> Action Cam</span>
-          </div>
-          <div class="keybind-row">
-            <span class="kb-cat">WAR</span>
-            <span><kbd>K/Q</kbd> Port</span>
-            <span><kbd>L/E</kbd> Stbd</span>
-            <span><kbd>Space</kbd> Volley</span>
-            <span><kbd>J/F</kbd> Bow</span>
-            <span><kbd>H</kbd> Ammo</span>
-            <span><kbd>T/X</kbd> Lock/Clr</span>
-            <span><kbd>B</kbd> Dock</span>
-            <span><kbd>Tab</kbd> Skip</span>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ═══ BOTTOM-CENTER: 174px 3D-Beveled Brass & Oak Medallion + Astrolabe Compass ═══ -->
-    <div id="center-medallion-wrap" class="hud-reveal hud-reveal-2" aria-label="Ship Status and Compass">
-      <div class="medallion-stage">
-        <!-- Layer 1: Bold Sumi-e Ink-Splash Brush Backdrop -->
-        <svg class="layer-ink medallion-ink-svg" viewBox="0 0 220 220" aria-hidden="true">
-          <path
-            d="M110,8 L142,20 L176,34 L202,68 L210,108 L198,154 L170,188 L134,208 L88,204 L52,188 L22,152 L12,110 L24,66 L54,32 L84,18 Z"
-            fill="rgba(3,5,8,0.96)"
-          />
-        </svg>
-
-        <!-- Layer 2: Heavy 3D-Shaded Beveled Brass Housing & Carved Oak Inlay + Rivets -->
-        <div class="layer-bezel medallion-brass-bezel" aria-hidden="true">
-          <span class="rivet r-n"></span>
-          <span class="rivet r-ne"></span>
-          <span class="rivet r-e"></span>
-          <span class="rivet r-se"></span>
-          <span class="rivet r-s"></span>
-          <span class="rivet r-sw"></span>
-          <span class="rivet r-w"></span>
-          <span class="rivet r-nw"></span>
-        </div>
-
-        <!-- Layer 3: Thick Glowing 11px/8px 3D Concentric Arcs + Embossed Brass Astrolabe -->
-        <div class="layer-live medallion-live">
-          <svg id="medallion-svg" viewBox="0 0 174 174" width="174" height="174">
-            <!-- Deep recessed gauge tracks -->
-            <circle cx="87" cy="87" r="74" fill="none" stroke="rgba(10,7,4,0.88)" stroke-width="13.5" />
-            <circle cx="87" cy="87" r="74" fill="none" stroke="rgba(212,175,55,0.16)" stroke-width="11" />
-            <circle cx="87" cy="87" r="59.5" fill="none" stroke="rgba(8,6,4,0.86)" stroke-width="10" />
-            <circle cx="87" cy="87" r="59.5" fill="none" stroke="rgba(56,217,255,0.14)" stroke-width="8" />
-
-            <!-- Outer Thick 3D Segmented Hull Integrity (HP) Ring (r=74, C=464.96) -->
-            <circle
-              id="hp-arc-ring"
-              cx="87"
-              cy="87"
-              r="74"
-              fill="none"
-              stroke="url(#hp-gold-3d)"
-              stroke-width="11"
-              stroke-linecap="butt"
-              stroke-dasharray="464.96"
-              stroke-dashoffset="116.24"
-              transform="rotate(135 87 87)"
-            />
-            <!-- Deep carved brass divider notches slicing HP arc into armor plates -->
-            <circle
-              cx="87"
-              cy="87"
-              r="74"
-              fill="none"
-              stroke="rgba(12,8,4,0.88)"
-              stroke-width="12.5"
-              stroke-dasharray="3.0 26.06"
-              transform="rotate(135 87 87)"
-            />
-
-            <!-- Inner Thick 3D Storm Focus / Fury Ring (r=59.5, C=373.85) -->
-            <circle
-              id="fury-arc-ring"
-              cx="87"
-              cy="87"
-              r="59.5"
-              fill="none"
-              stroke="url(#fury-arc-3d)"
-              stroke-width="8"
-              stroke-linecap="round"
-              stroke-dasharray="373.85"
-              stroke-dashoffset="373.85"
-              transform="rotate(135 87 87)"
-            />
-
-            <!-- Embossed Brass Rim & Deep Recessed Astrolabe Dial -->
-            <circle cx="87" cy="87" r="52" fill="url(#brass-bezel-3d)" />
-            <circle cx="87" cy="87" r="48.5" fill="url(#astrolabe-face-3d)" stroke="url(#brass-inner-lip)" stroke-width="2.2" />
-            <circle cx="87" cy="87" r="41" fill="none" stroke="rgba(218,180,74,0.28)" stroke-width="1.3" stroke-dasharray="3 3" />
-            <circle cx="87" cy="87" r="24" fill="none" stroke="rgba(218,180,74,0.22)" stroke-width="1.2" />
-
-            <!-- Rotating 3D-shaded heading dial synced to ship heading -->
-            <g id="astrolabe-dial" transform="rotate(0 87 87)">
-              <polygon points="87,44 92,82 87,87 82,82" fill="url(#brass-bezel-3d)" stroke="#2b1b05" stroke-width="0.7" />
-              <polygon points="87,130 92,92 87,87 82,92" fill="#5e4418" stroke="#1e1305" stroke-width="0.7" />
-              <polygon points="130,87 92,92 87,87 92,82" fill="#9c782c" stroke="#241706" stroke-width="0.7" />
-              <polygon points="44,87 82,92 87,87 82,82" fill="#9c782c" stroke="#241706" stroke-width="0.7" />
-              <line x1="56" y1="56" x2="118" y2="118" stroke="rgba(232,198,103,0.34)" stroke-width="1.2" />
-              <line x1="118" y1="56" x2="56" y2="118" stroke="rgba(232,198,103,0.34)" stroke-width="1.2" />
-              <text x="87" y="42" text-anchor="middle" fill="#ffe694" font-family="Cinzel, serif" font-size="10" font-weight="900">N</text>
-              <text x="87" y="136" text-anchor="middle" fill="#a88844" font-family="Cinzel, serif" font-size="8.5" font-weight="700">S</text>
-              <text x="134" y="90" text-anchor="middle" fill="#a88844" font-family="Cinzel, serif" font-size="8.5" font-weight="700">E</text>
-              <text x="40" y="90" text-anchor="middle" fill="#a88844" font-family="Cinzel, serif" font-size="8.5" font-weight="700">W</text>
-            </g>
-
-            <!-- Golden Harbor Dock Beacon Pointer -->
-            <g id="harbor-needle-group" transform="rotate(0 87 87)">
-              <polygon points="87,37 93,50 87,46.5 81,50" fill="#ffd05a" stroke="#2b1904" stroke-width="0.8" />
-            </g>
-
-            <!-- Pooled live crimson enemy blips -->
-            <g id="compass-enemy-blips"></g>
-
-            <!-- Ship Bow Pointer & Heavy 3D Brass Hub Cap -->
-            <polygon points="87,74 91,83 87,80.5 83,83" fill="#f7f9fc" stroke="#18120a" stroke-width="0.6" />
-            <circle cx="87" cy="87" r="4.8" fill="url(#hub-brass-3d)" stroke="#241505" stroke-width="1.1" />
+      <div class="layer-live enemy-bar-inner">
+        <div class="enemy-crest-wrap">
+          <svg class="enemy-skull-icon" aria-hidden="true">
+            <use href="#icon-skull-crossbones" />
           </svg>
-
-          <!-- Numeric HP readout tucked inside bottom 3D brass notch -->
-          <div id="medallion-hp-readout" class="medallion-hp-notch">650/650</div>
         </div>
-      </div>
+        <div class="enemy-bar-body">
+          <div class="enemy-meta-row">
+            <div class="enemy-title-group">
+              <span id="enemy-tier-label" class="enemy-tier">TIER I RAIDER</span>
+              <span id="enemy-name-label" class="enemy-name">Crimson Corsair Cutter</span>
+            </div>
+            <span class="enemy-right-meta">
+              <span id="enemy-lock-tag" class="enemy-lock-tag" hidden>LOCKED</span>
+              <span id="enemy-dist-label" class="enemy-dist">0m</span>
+            </span>
+          </div>
 
-      <!-- Heavy Engraved Brass & Burnt-Parchment Plaque Beneath Medallion -->
-      <div id="ship-plaque">
-        <div class="plaque-parchment-grain" aria-hidden="true"></div>
-        <span id="ship-name-label" class="plaque-ship-name">Cursed Starter Wreck</span>
-        <div class="plaque-stats">
-          <span>Gold <strong id="gold-count">0</strong></span>
-          <span class="plaque-dot"></span>
-          <span>Sunk <strong id="kills-count">0</strong></span>
-          <span class="plaque-dot"></span>
-          <span id="zone-badge" class="zone-badge">OPEN SEA</span>
+          <!-- Layer 3: Thick Crimson-Ember Liquid HP Bar + Delayed White/Gold Damage-Drain Ghost Bar -->
+          <div class="enemy-hp-track">
+            <div id="enemy-hp-ghost" class="enemy-hp-ghost"></div>
+            <div id="enemy-hp-fill" class="enemy-hp-fill"></div>
+            <div class="enemy-hp-segments" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <span id="enemy-hp-text" class="enemy-hp-text">450 / 450</span>
+          </div>
         </div>
       </div>
     </div>
+  </div>
 
-    <!-- ═══ BOTTOM-RIGHT: 164px Carved Mahogany & Brass Ship's Helm + Broadside Arcs ═══ -->
-    <div id="helm-widget" class="hud-reveal hud-reveal-3" aria-label="Ship Helm and Broadside Controls">
-      <svg class="layer-ink helm-ink-svg" viewBox="0 0 220 200" aria-hidden="true">
+  <!-- Subtle Dock Prompt & Diegetic Toasts -->
+  <div id="dock-prompt" hidden></div>
+  <div id="toast-banner" hidden></div>
+
+  <!-- ═══ SUMI-E INK-SPLASH & BURNT-EDGE PARCHMENT TUTORIAL CARD ═══ -->
+  <div id="tutorial-card" aria-label="Tutorial Objectives">
+    <svg class="layer-ink tut-ink-svg" viewBox="0 0 540 138" preserveAspectRatio="none" aria-hidden="true">
+      <path
+        d="M12,24 L68,12 L152,18 L244,8 L342,16 L438,9 L518,22 L530,68 L520,118 L442,129 L336,120 L238,131 L132,122 L42,128 L10,92 Z"
+        fill="rgba(4,5,8,0.96)" />
+      <path d="M24,13 L188,8 L354,13 L504,10" fill="none" stroke="rgba(240,214,148,0.52)" stroke-width="2.4"
+        stroke-linecap="round" />
+      <path d="M36,129 L210,124 L388,130 L506,123" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.6"
+        stroke-linecap="round" />
+    </svg>
+
+    <div class="layer-bezel tut-brass-frame">
+      <div class="plaque-parchment-grain" aria-hidden="true"></div>
+      <div class="tut-head">
+        <span class="tut-tag">STORM TRIAL</span>
+        <button id="skip-tutorial-btn" type="button" tabindex="-1">
+          Skip Tutorial &rarr; Open World <kbd>Tab</kbd>
+        </button>
+      </div>
+      <ul class="tut-steps">
+        <li id="tut-step-sail"><span class="tut-check"></span> Sail &amp; steer with <kbd>WASD</kbd> + drag the Helm or
+          orbit 360&deg;</li>
+        <li id="tut-step-fire"><span class="tut-check"></span> Fire <kbd>K</kbd>/<kbd>L</kbd>/<kbd>Space</kbd> at red
+          powder barrels ahead</li>
+        <li id="tut-step-dock"><span class="tut-check"></span> Moor inside the golden Harbor Dock beacon ring</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- ═══ BOTTOM-LEFT: Heavy 3D Brass & Ink-Splashed Full 2-Row Controls Grid ═══ -->
+  <div id="keybind-strip" class="hud-reveal hud-reveal-1" aria-label="Controls">
+    <svg class="layer-ink keybind-ink-svg" viewBox="0 0 640 82" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M8,16 L84,8 L210,14 L348,6 L496,13 L626,10 L634,46 L622,74 L488,78 L322,72 L156,79 L28,72 L6,44 Z"
+        fill="rgba(3,5,8,0.95)" />
+      <path d="M22,9 L246,7 L462,11 L612,8" fill="none" stroke="rgba(232,198,103,0.44)" stroke-width="1.8"
+        stroke-linecap="round" />
+    </svg>
+    <div class="layer-bezel keybind-brass-plate">
+      <div class="plaque-parchment-grain" aria-hidden="true"></div>
+      <div class="layer-live keybind-grid">
+        <div class="keybind-row">
+          <span class="kb-cat">SAIL</span>
+          <span><kbd>WASD</kbd> Sail &amp; Steer</span>
+          <span class="kb-sep"></span>
+          <span><kbd>Drag</kbd> 360&deg; Orbit</span>
+          <span class="kb-sep"></span>
+          <span><kbd>Scroll / +/-</kbd> Zoom</span>
+          <span class="kb-sep"></span>
+          <span><kbd>C</kbd> Action Cam</span>
+          <span class="kb-sep"></span>
+          <span><kbd>V</kbd> Spyglass Toggle</span>
+        </div>
+        <div class="keybind-row">
+          <span class="kb-cat">WAR</span>
+          <span><kbd>K/Q</kbd> Port</span>
+          <span><kbd>L/E</kbd> Stbd</span>
+          <span><kbd>Space</kbd> Volley</span>
+          <span><kbd>J/F</kbd> Bow</span>
+          <span><kbd>H</kbd> Ammo</span>
+          <span><kbd>T/X</kbd> Lock/Clr</span>
+          <span><kbd>B</kbd> Dock</span>
+          <span><kbd>Tab</kbd> Skip</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ BOTTOM-CENTER: 174px 3D-Beveled Brass & Oak Medallion + Astrolabe Compass ═══ -->
+  <div id="center-medallion-wrap" class="hud-reveal hud-reveal-2" aria-label="Ship Status and Compass">
+    <div class="medallion-stage">
+      <!-- Layer 1: Bold Sumi-e Ink-Splash Brush Backdrop -->
+      <svg class="layer-ink medallion-ink-svg" viewBox="0 0 220 220" aria-hidden="true">
         <path
-          d="M110,8 L152,18 L188,42 L212,86 L206,138 L178,176 L132,194 L82,190 L38,166 L12,126 L10,76 L34,36 L74,14 Z"
-          fill="rgba(3,5,8,0.95)"
-        />
+          d="M110,8 L142,20 L176,34 L202,68 L210,108 L198,154 L170,188 L134,208 L88,204 L52,188 L22,152 L12,110 L24,66 L54,32 L84,18 Z"
+          fill="rgba(3,5,8,0.96)" />
       </svg>
 
-      <!-- Thick Curved Port (K) & Starboard (L) Broadside Reload Arcs -->
-      <svg id="reload-arcs-svg" class="layer-live" viewBox="0 0 202 174" width="202" height="174" aria-hidden="true">
-        <path
-          d="M 42 142 A 74 74 0 0 1 42 32"
-          fill="none"
-          stroke="rgba(10,7,4,0.88)"
-          stroke-width="10.5"
-          stroke-linecap="round"
-        />
-        <path
-          d="M 42 142 A 74 74 0 0 1 42 32"
-          fill="none"
-          stroke="rgba(212,175,55,0.18)"
-          stroke-width="8"
-          stroke-linecap="round"
-        />
-        <path
-          id="port-reload-arc"
-          d="M 42 142 A 74 74 0 0 1 42 32"
-          fill="none"
-          stroke="url(#reload-ember-3d)"
-          stroke-width="8"
-          stroke-linecap="round"
-          stroke-dasharray="126"
-          stroke-dashoffset="0"
-        />
-        <text x="14" y="90" text-anchor="middle" fill="#ffe08a" font-family="Cinzel, serif" font-size="11.5" font-weight="900">K</text>
+      <!-- Layer 2: Heavy 3D-Shaded Beveled Brass Housing & Carved Oak Inlay + Rivets -->
+      <div class="layer-bezel medallion-brass-bezel" aria-hidden="true">
+        <span class="rivet r-n"></span>
+        <span class="rivet r-ne"></span>
+        <span class="rivet r-e"></span>
+        <span class="rivet r-se"></span>
+        <span class="rivet r-s"></span>
+        <span class="rivet r-sw"></span>
+        <span class="rivet r-w"></span>
+        <span class="rivet r-nw"></span>
+      </div>
 
-        <path
-          d="M 160 142 A 74 74 0 0 0 160 32"
-          fill="none"
-          stroke="rgba(10,7,4,0.88)"
-          stroke-width="10.5"
-          stroke-linecap="round"
-        />
-        <path
-          d="M 160 142 A 74 74 0 0 0 160 32"
-          fill="none"
-          stroke="rgba(212,175,55,0.18)"
-          stroke-width="8"
-          stroke-linecap="round"
-        />
-        <path
-          id="starboard-reload-arc"
-          d="M 160 142 A 74 74 0 0 0 160 32"
-          fill="none"
-          stroke="url(#reload-ember-3d)"
-          stroke-width="8"
-          stroke-linecap="round"
-          stroke-dasharray="126"
-          stroke-dashoffset="0"
-        />
-        <text x="188" y="90" text-anchor="middle" fill="#ffe08a" font-family="Cinzel, serif" font-size="11.5" font-weight="900">L</text>
-      </svg>
+      <!-- Layer 3: Thick Glowing 11px/8px 3D Concentric Arcs + Embossed Brass Astrolabe -->
+      <div class="layer-live medallion-live">
+        <svg id="medallion-svg" viewBox="0 0 174 174" width="174" height="174">
+          <!-- Deep recessed gauge tracks -->
+          <circle cx="87" cy="87" r="74" fill="none" stroke="rgba(10,7,4,0.88)" stroke-width="13.5" />
+          <circle cx="87" cy="87" r="74" fill="none" stroke="rgba(212,175,55,0.16)" stroke-width="11" />
+          <circle cx="87" cy="87" r="59.5" fill="none" stroke="rgba(8,6,4,0.86)" stroke-width="10" />
+          <circle cx="87" cy="87" r="59.5" fill="none" stroke="rgba(56,217,255,0.14)" stroke-width="8" />
 
-      <!-- Heavy 3D Carved Mahogany & Brass 8-Spoke Steering Wheel -->
-      <div id="helm-wheel-hit" class="layer-bezel helm-wheel-wrap" title="Drag left/right to steer rudder (synced to A/D)">
-        <svg id="helm-wheel-svg" viewBox="0 0 164 164" width="164" height="164">
-          <!-- 8 thick turned mahogany spokes with brass ferrules & protruding handles -->
-          <g>
-            <g transform="rotate(0 82 82)">
-              <rect x="77" y="14" width="10" height="136" rx="4" fill="url(#mahogany-spoke-3d)" stroke="#120904" stroke-width="1" />
-              <rect x="76" y="4" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505" stroke-width="1" />
-              <rect x="76" y="147" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505" stroke-width="1" />
-            </g>
-            <g transform="rotate(45 82 82)">
-              <rect x="77" y="14" width="10" height="136" rx="4" fill="url(#mahogany-spoke-3d)" stroke="#120904" stroke-width="1" />
-              <rect x="76" y="4" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505" stroke-width="1" />
-              <rect x="76" y="147" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505" stroke-width="1" />
-            </g>
-            <g transform="rotate(90 82 82)">
-              <rect x="77" y="14" width="10" height="136" rx="4" fill="url(#mahogany-spoke-3d)" stroke="#120904" stroke-width="1" />
-              <rect x="76" y="4" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505" stroke-width="1" />
-              <rect x="76" y="147" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505" stroke-width="1" />
-            </g>
-            <g transform="rotate(135 82 82)">
-              <rect x="77" y="14" width="10" height="136" rx="4" fill="url(#mahogany-spoke-3d)" stroke="#120904" stroke-width="1" />
-              <rect x="76" y="4" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505" stroke-width="1" />
-              <rect x="76" y="147" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505" stroke-width="1" />
-            </g>
+          <!-- Outer Thick 3D Segmented Hull Integrity (HP) Ring (r=74, C=464.96) -->
+          <circle id="hp-arc-ring" cx="87" cy="87" r="74" fill="none" stroke="url(#hp-gold-3d)" stroke-width="11"
+            stroke-linecap="butt" stroke-dasharray="464.96" stroke-dashoffset="116.24" transform="rotate(135 87 87)" />
+          <!-- Deep carved brass divider notches slicing HP arc into armor plates -->
+          <circle cx="87" cy="87" r="74" fill="none" stroke="rgba(12,8,4,0.88)" stroke-width="12.5"
+            stroke-dasharray="3.0 26.06" transform="rotate(135 87 87)" />
+
+          <!-- Inner Thick 3D Storm Focus / Fury Ring (r=59.5, C=373.85) -->
+          <circle id="fury-arc-ring" cx="87" cy="87" r="59.5" fill="none" stroke="url(#fury-arc-3d)" stroke-width="8"
+            stroke-linecap="round" stroke-dasharray="373.85" stroke-dashoffset="373.85" transform="rotate(135 87 87)" />
+
+          <!-- Embossed Brass Rim & Deep Recessed Astrolabe Dial -->
+          <circle cx="87" cy="87" r="52" fill="url(#brass-bezel-3d)" />
+          <circle cx="87" cy="87" r="48.5" fill="url(#astrolabe-face-3d)" stroke="url(#brass-inner-lip)"
+            stroke-width="2.2" />
+          <circle cx="87" cy="87" r="41" fill="none" stroke="rgba(218,180,74,0.28)" stroke-width="1.3"
+            stroke-dasharray="3 3" />
+          <circle cx="87" cy="87" r="24" fill="none" stroke="rgba(218,180,74,0.22)" stroke-width="1.2" />
+
+          <!-- Rotating 3D-shaded heading dial synced to ship heading -->
+          <g id="astrolabe-dial" transform="rotate(0 87 87)">
+            <polygon points="87,44 92,82 87,87 82,82" fill="url(#brass-bezel-3d)" stroke="#2b1b05" stroke-width="0.7" />
+            <polygon points="87,130 92,92 87,87 82,92" fill="#5e4418" stroke="#1e1305" stroke-width="0.7" />
+            <polygon points="130,87 92,92 87,87 92,82" fill="#9c782c" stroke="#241706" stroke-width="0.7" />
+            <polygon points="44,87 82,92 87,87 82,82" fill="#9c782c" stroke="#241706" stroke-width="0.7" />
+            <line x1="56" y1="56" x2="118" y2="118" stroke="rgba(232,198,103,0.34)" stroke-width="1.2" />
+            <line x1="118" y1="56" x2="56" y2="118" stroke="rgba(232,198,103,0.34)" stroke-width="1.2" />
+            <text x="87" y="42" text-anchor="middle" fill="#ffe694" font-family="Cinzel, serif" font-size="10"
+              font-weight="900">N</text>
+            <text x="87" y="136" text-anchor="middle" fill="#a88844" font-family="Cinzel, serif" font-size="8.5"
+              font-weight="700">S</text>
+            <text x="134" y="90" text-anchor="middle" fill="#a88844" font-family="Cinzel, serif" font-size="8.5"
+              font-weight="700">E</text>
+            <text x="40" y="90" text-anchor="middle" fill="#a88844" font-family="Cinzel, serif" font-size="8.5"
+              font-weight="700">W</text>
           </g>
-          <!-- Thick beveled mahogany wheel rim (felloe) with double brass inlay bands -->
-          <circle cx="82" cy="82" r="50" fill="none" stroke="url(#mahogany-rim-3d)" stroke-width="15" />
-          <circle cx="82" cy="82" r="57.2" fill="none" stroke="url(#brass-bezel-3d)" stroke-width="2.2" />
-          <circle cx="82" cy="82" r="43" fill="none" stroke="url(#brass-inner-lip)" stroke-width="2.2" />
-          <!-- Solid heavy 3D-lit embossed brass hub -->
-          <circle cx="82" cy="82" r="25.5" fill="url(#hub-brass-3d)" stroke="#241505" stroke-width="2.2" />
-          <circle cx="82" cy="82" r="20.5" fill="none" stroke="rgba(255,240,185,0.42)" stroke-width="1.2" />
-        </svg>
-      </div>
 
-      <!-- Clickable Center Ammo Emblem (H — Iron Shot / Heated Ember Shot) -->
-      <button id="ammo-emblem-btn" class="layer-live" type="button" tabindex="-1" title="Toggle Ammo [H]: Iron / Heated Ember Shot">
-        <svg class="ammo-icon" aria-hidden="true"><use href="#icon-cannonball" /></svg>
-        <span id="ammo-badge-key">H</span>
-      </button>
-      <div id="ammo-sub-label" class="layer-live">IRON SHOT</div>
-      <span id="cam-label" class="layer-live is-off" hidden>FREE CAM</span>
+          <!-- Golden Harbor Dock Beacon Pointer -->
+          <g id="harbor-needle-group" transform="rotate(0 87 87)">
+            <polygon points="87,37 93,50 87,46.5 81,50" fill="#ffd05a" stroke="#2b1904" stroke-width="0.8" />
+          </g>
+
+          <!-- Pooled live crimson enemy blips -->
+          <g id="compass-enemy-blips"></g>
+
+          <!-- Ship Bow Pointer & Heavy 3D Brass Hub Cap -->
+          <polygon points="87,74 91,83 87,80.5 83,83" fill="#f7f9fc" stroke="#18120a" stroke-width="0.6" />
+          <circle cx="87" cy="87" r="4.8" fill="url(#hub-brass-3d)" stroke="#241505" stroke-width="1.1" />
+        </svg>
+
+        <!-- Numeric HP readout tucked inside bottom 3D brass notch -->
+        <div id="medallion-hp-readout" class="medallion-hp-notch">650/650</div>
+      </div>
     </div>
 
-    <!-- ═══ BOTTOM 38% VIEWPORT: 6-Ship Harbor Shipyard Carousel ([B]) ═══ -->
-    <div id="shipyard-modal" hidden role="dialog" aria-modal="true" aria-label="Harbor Shipyard">
-      <div class="shipyard-sheet">
-        <div class="layer-ink shipyard-ink-backdrop" aria-hidden="true"></div>
-        <div class="layer-bezel shipyard-brass-shell">
-          <div class="plaque-parchment-grain" aria-hidden="true"></div>
+    <!-- Heavy Engraved Brass & Burnt-Parchment Plaque Beneath Medallion -->
+    <div id="ship-plaque">
+      <div class="plaque-parchment-grain" aria-hidden="true"></div>
+      <span id="ship-name-label" class="plaque-ship-name">Cursed Starter Wreck</span>
+      <div class="plaque-stats">
+        <span>Gold <strong id="gold-count">0</strong></span>
+        <span class="plaque-dot"></span>
+        <span>Sunk <strong id="kills-count">0</strong></span>
+        <span class="plaque-dot"></span>
+        <span id="zone-badge" class="zone-badge">OPEN SEA</span>
+      </div>
+    </div>
+  </div>
 
-          <div class="shipyard-header">
-            <div class="shipyard-titles">
-              <span class="shipyard-kicker">HARBOR SAFE-ZONE SHIPYARD</span>
-              <h2>Command Fleet Registry</h2>
-            </div>
-            <div class="shipyard-header-actions">
-              <button id="shipyard-confirm-btn" type="button" tabindex="-1" class="set-sail-btn">
-                SET SAIL <kbd>Enter / B</kbd>
-              </button>
-              <button id="shipyard-close" type="button" tabindex="-1" aria-label="Close Shipyard">
-                <kbd>Esc</kbd>
-              </button>
-            </div>
-          </div>
+  <!-- ═══ BOTTOM-RIGHT: 164px Carved Mahogany & Brass Ship's Helm + Broadside Arcs ═══ -->
+  <div id="helm-widget" class="hud-reveal hud-reveal-3" aria-label="Ship Helm and Broadside Controls">
+    <svg class="layer-ink helm-ink-svg" viewBox="0 0 220 200" aria-hidden="true">
+      <path d="M110,8 L152,18 L188,42 L212,86 L206,138 L178,176 L132,194 L82,190 L38,166 L12,126 L10,76 L34,36 L74,14 Z"
+        fill="rgba(3,5,8,0.95)" />
+    </svg>
 
-          <div class="carousel-stage">
-            <button id="carousel-prev" class="carousel-arrow" type="button" tabindex="-1" aria-label="Previous Ship">&lsaquo;</button>
-            <div id="shipyard-grid" class="shipyard-carousel" role="listbox" aria-label="Fleet Ships"></div>
-            <button id="carousel-next" class="carousel-arrow" type="button" tabindex="-1" aria-label="Next Ship">&rsaquo;</button>
+    <!-- Thick Curved Port (K) & Starboard (L) Broadside Reload Arcs -->
+    <svg id="reload-arcs-svg" class="layer-live" viewBox="0 0 202 174" width="202" height="174" aria-hidden="true">
+      <path d="M 42 142 A 74 74 0 0 1 42 32" fill="none" stroke="rgba(10,7,4,0.88)" stroke-width="10.5"
+        stroke-linecap="round" />
+      <path d="M 42 142 A 74 74 0 0 1 42 32" fill="none" stroke="rgba(212,175,55,0.18)" stroke-width="8"
+        stroke-linecap="round" />
+      <path id="port-reload-arc" d="M 42 142 A 74 74 0 0 1 42 32" fill="none" stroke="url(#reload-ember-3d)"
+        stroke-width="8" stroke-linecap="round" stroke-dasharray="126" stroke-dashoffset="0" />
+      <text x="14" y="90" text-anchor="middle" fill="#ffe08a" font-family="Cinzel, serif" font-size="11.5"
+        font-weight="900">K</text>
+
+      <path d="M 160 142 A 74 74 0 0 0 160 32" fill="none" stroke="rgba(10,7,4,0.88)" stroke-width="10.5"
+        stroke-linecap="round" />
+      <path d="M 160 142 A 74 74 0 0 0 160 32" fill="none" stroke="rgba(212,175,55,0.18)" stroke-width="8"
+        stroke-linecap="round" />
+      <path id="starboard-reload-arc" d="M 160 142 A 74 74 0 0 0 160 32" fill="none" stroke="url(#reload-ember-3d)"
+        stroke-width="8" stroke-linecap="round" stroke-dasharray="126" stroke-dashoffset="0" />
+      <text x="188" y="90" text-anchor="middle" fill="#ffe08a" font-family="Cinzel, serif" font-size="11.5"
+        font-weight="900">L</text>
+    </svg>
+
+    <!-- Heavy 3D Carved Mahogany & Brass 8-Spoke Steering Wheel -->
+    <div id="helm-wheel-hit" class="layer-bezel helm-wheel-wrap"
+      title="Drag left/right to steer rudder (synced to A/D)">
+      <svg id="helm-wheel-svg" viewBox="0 0 164 164" width="164" height="164">
+        <!-- 8 thick turned mahogany spokes with brass ferrules & protruding handles -->
+        <g>
+          <g transform="rotate(0 82 82)">
+            <rect x="77" y="14" width="10" height="136" rx="4" fill="url(#mahogany-spoke-3d)" stroke="#120904"
+              stroke-width="1" />
+            <rect x="76" y="4" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505"
+              stroke-width="1" />
+            <rect x="76" y="147" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505"
+              stroke-width="1" />
+          </g>
+          <g transform="rotate(45 82 82)">
+            <rect x="77" y="14" width="10" height="136" rx="4" fill="url(#mahogany-spoke-3d)" stroke="#120904"
+              stroke-width="1" />
+            <rect x="76" y="4" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505"
+              stroke-width="1" />
+            <rect x="76" y="147" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505"
+              stroke-width="1" />
+          </g>
+          <g transform="rotate(90 82 82)">
+            <rect x="77" y="14" width="10" height="136" rx="4" fill="url(#mahogany-spoke-3d)" stroke="#120904"
+              stroke-width="1" />
+            <rect x="76" y="4" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505"
+              stroke-width="1" />
+            <rect x="76" y="147" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505"
+              stroke-width="1" />
+          </g>
+          <g transform="rotate(135 82 82)">
+            <rect x="77" y="14" width="10" height="136" rx="4" fill="url(#mahogany-spoke-3d)" stroke="#120904"
+              stroke-width="1" />
+            <rect x="76" y="4" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505"
+              stroke-width="1" />
+            <rect x="76" y="147" width="12" height="13" rx="5" fill="url(#brass-bezel-3d)" stroke="#241505"
+              stroke-width="1" />
+          </g>
+        </g>
+        <!-- Thick beveled mahogany wheel rim (felloe) with double brass inlay bands -->
+        <circle cx="82" cy="82" r="50" fill="none" stroke="url(#mahogany-rim-3d)" stroke-width="15" />
+        <circle cx="82" cy="82" r="57.2" fill="none" stroke="url(#brass-bezel-3d)" stroke-width="2.2" />
+        <circle cx="82" cy="82" r="43" fill="none" stroke="url(#brass-inner-lip)" stroke-width="2.2" />
+        <!-- Solid heavy 3D-lit embossed brass hub -->
+        <circle cx="82" cy="82" r="25.5" fill="url(#hub-brass-3d)" stroke="#241505" stroke-width="2.2" />
+        <circle cx="82" cy="82" r="20.5" fill="none" stroke="rgba(255,240,185,0.42)" stroke-width="1.2" />
+      </svg>
+    </div>
+
+    <!-- Clickable Center Ammo Emblem (H — Iron Shot / Heated Ember Shot) -->
+    <button id="ammo-emblem-btn" class="layer-live" type="button" tabindex="-1"
+      title="Toggle Ammo [H]: Iron / Heated Ember Shot">
+      <svg class="ammo-icon" aria-hidden="true">
+        <use href="#icon-cannonball" />
+      </svg>
+      <span id="ammo-badge-key">H</span>
+    </button>
+    <div id="ammo-sub-label" class="layer-live">IRON SHOT</div>
+    <span id="cam-label" class="layer-live is-off" hidden>FREE CAM</span>
+  </div>
+
+  <!-- ═══ BOTTOM 38% VIEWPORT: 6-Ship Harbor Shipyard Carousel ([B]) ═══ -->
+  <div id="shipyard-modal" hidden role="dialog" aria-modal="true" aria-label="Harbor Shipyard">
+    <div class="shipyard-sheet">
+      <div class="layer-ink shipyard-ink-backdrop" aria-hidden="true"></div>
+      <div class="layer-bezel shipyard-brass-shell">
+        <div class="plaque-parchment-grain" aria-hidden="true"></div>
+
+        <div class="shipyard-header">
+          <div class="shipyard-titles">
+            <span class="shipyard-kicker">HARBOR SAFE-ZONE SHIPYARD</span>
+            <h2>Command Fleet Registry</h2>
           </div>
+          <div class="shipyard-header-actions">
+            <button id="shipyard-confirm-btn" type="button" tabindex="-1" class="set-sail-btn">
+              SET SAIL <kbd>Enter / B</kbd>
+            </button>
+            <button id="shipyard-close" type="button" tabindex="-1" aria-label="Close Shipyard">
+              <kbd>Esc</kbd>
+            </button>
+          </div>
+        </div>
+
+        <div class="carousel-stage">
+          <button id="carousel-prev" class="carousel-arrow" type="button" tabindex="-1"
+            aria-label="Previous Ship">&lsaquo;</button>
+          <div id="shipyard-grid" class="shipyard-carousel" role="listbox" aria-label="Fleet Ships"></div>
+          <button id="carousel-next" class="carousel-arrow" type="button" tabindex="-1"
+            aria-label="Next Ship">&rsaquo;</button>
         </div>
       </div>
     </div>
+  </div>
 
-    <div id="loading-overlay">
-      <div class="loading-spinner"></div>
-      <div id="loading-label" class="loading-label">Charting the storm&hellip;</div>
-    </div>
+  <div id="loading-overlay">
+    <div class="loading-spinner"></div>
+    <div id="loading-label" class="loading-label">Charting the storm&hellip;</div>
+  </div>
 
-    <div id="error-banner" hidden></div>
+  <div id="error-banner" hidden></div>
 
-    <script type="module" src="/src/main.js"></script>
-  </body>
+  <script type="module" src="/src/main.js"></script>
+</body>
+
 </html>

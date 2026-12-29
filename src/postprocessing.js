@@ -17,11 +17,23 @@ export function createPostProcessing(renderer, scene, camera) {
 
   const bloomPass = bloom(scenePassColor, 0.28, 0.42, 1.05);
   const uBloomStrength = uniform(1.0);
-  renderPipeline.outputNode = scenePassColor.add(bloomPass.mul(uBloomStrength));
+  const baseOutputNode = scenePassColor.add(bloomPass.mul(uBloomStrength));
+  renderPipeline.outputNode = baseOutputNode;
+  let activeOutputNode = baseOutputNode;
 
   return {
     renderPipeline,
+    sceneColorNode: scenePassColor,
     bloomPass,
+    bloomStrengthUniform: uBloomStrength,
+    baseOutputNode,
+    setSpyglassNode(nodeOrNull) {
+      const next = nodeOrNull || baseOutputNode;
+      if (next === activeOutputNode) return;
+      activeOutputNode = next;
+      renderPipeline.outputNode = next;
+      renderPipeline.needsUpdate = true;
+    },
     setExposure(exp) {
       renderer.toneMappingExposure = exp;
     },
