@@ -352,59 +352,59 @@ function createSkullIslandMaterial(baseMap, pbrLayers, uniforms) {
   const bumpAmp = mix(float(0.42), float(0.16), wetBand.mul(0.8));
   const perturbedWorldN = normalize(normalWorldGeometry.add(vec3(nX, float(0.0), nZ).mul(bumpAmp)));
 
-  // ── Restrained Deep-Recessed Dual Eye Socket & Mouth Cavern Ember Accent (ZERO Glare / Bloom Halo!) ──
-  const eyeAmberCol = color(0xc95a12);
-  const deepEmberCol = color(0x6e1a04);
-  const mouthAmberCol = color(0xd15d14);
+  // ── Balanced Low-to-Medium Deep-Recessed Dual Eye Socket & Mouth Cavern Ember Glow ──
+  const eyeAmberCol = color(0xe6741b);
+  const deepEmberCol = color(0x8c2506);
+  const mouthAmberCol = color(0xe8731c);
 
-  // Strictly hugs the deep inner back-wall of each eye socket so orbital rims & brow stay dark stone.
+  // Recessed warm amber depth inside each orbit while keeping outer bone rims dark & shadowed.
   const eyeMaskFromPoint = (backPos, openPos, emberPos, pulse) => {
     const dBack = length(positionWorld.sub(backPos));
     const dEmber = length(positionWorld.sub(emberPos));
-    // Hard depth cutoff deep behind orbital lip (backPos.z ≈ -238.4, open lip ≈ -224.1)
-    const recessedGate = float(1.0).sub(smoothstep(backPos.z.add(2.5), backPos.z.add(7.0), positionWorld.z));
+    // Depth cutoff behind orbital lip (backPos.z ≈ -238.4, open lip ≈ -224.1)
+    const recessedGate = float(1.0).sub(smoothstep(backPos.z.add(3.2), backPos.z.add(8.2), positionWorld.z));
     const dx = abs(positionWorld.x.sub(backPos.x));
     const dy = abs(positionWorld.y.sub(backPos.y));
-    const pocketEnv = float(1.0).sub(smoothstep(float(4.5), float(9.5), dx))
-      .mul(float(1.0).sub(smoothstep(float(4.0), float(8.8), dy)));
-    const backBounce = exp(dBack.mul(dBack).negate().mul(0.055)).mul(recessedGate).mul(pocketEnv);
-    const emberCore = exp(dEmber.mul(dEmber).negate().mul(0.088)).mul(recessedGate).mul(pocketEnv);
-    const glowMix = mix(deepEmberCol, eyeAmberCol, clamp(emberCore.mul(1.3).add(backBounce.mul(0.45)), float(0.0), float(1.0)));
-    return glowMix.mul(backBounce.mul(0.40).add(emberCore.mul(0.48))).mul(pulse);
+    const pocketEnv = float(1.0).sub(smoothstep(float(5.0), float(10.5), dx))
+      .mul(float(1.0).sub(smoothstep(float(4.5), float(9.8), dy)));
+    const backBounce = exp(dBack.mul(dBack).negate().mul(0.048)).mul(recessedGate).mul(pocketEnv);
+    const emberCore = exp(dEmber.mul(dEmber).negate().mul(0.076)).mul(recessedGate).mul(pocketEnv);
+    const glowMix = mix(deepEmberCol, eyeAmberCol, clamp(emberCore.mul(1.45).add(backBounce.mul(0.5)), float(0.0), float(1.0)));
+    return glowMix.mul(backBounce.mul(0.72).add(emberCore.mul(0.85))).mul(pulse);
   };
 
   const eyeGlowL = eyeMaskFromPoint(uniforms.uEyeBackL, uniforms.uEyeOpenL, uniforms.uEyeEmberL, uniforms.uPulseL);
   const eyeGlowR = eyeMaskFromPoint(uniforms.uEyeBackR, uniforms.uEyeOpenR, uniforms.uEyeEmberR, uniforms.uPulseR);
 
-  // Mouth / Jaw Cavern: faint buried ember bounce with clamped inner spill (rock teeth stay dark & moody)
+  // Mouth / Jaw Cavern: soft moody ember spill grazing inner arch & immediate cove water
   const dMouthFlame = length(positionWorld.sub(uniforms.uMouthFlame));
   const dMouthCore = length(positionWorld.sub(uniforms.uMouthCore));
   const dMouthBack = length(positionWorld.sub(uniforms.uMouthBack));
   const dMouthSpill = length(positionWorld.sub(uniforms.uMouthSpill));
-  const mouthLateral = float(1.0).sub(smoothstep(float(10.0), float(21.0), abs(positionWorld.x.sub(uniforms.uMouthCore.x))));
-  const mouthHeight = float(1.0).sub(smoothstep(float(16.0), float(28.0), positionWorld.y));
-  const mouthDepthGate = float(1.0).sub(smoothstep(float(-234.0), float(-221.0), positionWorld.z));
+  const mouthLateral = float(1.0).sub(smoothstep(float(11.0), float(23.0), abs(positionWorld.x.sub(uniforms.uMouthCore.x))));
+  const mouthHeight = float(1.0).sub(smoothstep(float(18.0), float(30.0), positionWorld.y));
+  const mouthDepthGate = float(1.0).sub(smoothstep(float(-231.0), float(-218.0), positionWorld.z));
 
-  const flameBounce = exp(dMouthFlame.mul(dMouthFlame).negate().mul(0.022)).mul(mouthLateral).mul(mouthHeight);
-  const coreBounce = exp(dMouthCore.mul(dMouthCore).negate().mul(0.0052)).mul(mouthLateral).mul(mouthHeight).mul(mouthDepthGate);
-  const backWallBounce = exp(dMouthBack.mul(dMouthBack).negate().mul(0.0038)).mul(mouthLateral).mul(mouthHeight);
+  const flameBounce = exp(dMouthFlame.mul(dMouthFlame).negate().mul(0.018)).mul(mouthLateral).mul(mouthHeight);
+  const coreBounce = exp(dMouthCore.mul(dMouthCore).negate().mul(0.0040)).mul(mouthLateral).mul(mouthHeight).mul(mouthDepthGate);
+  const backWallBounce = exp(dMouthBack.mul(dMouthBack).negate().mul(0.0030)).mul(mouthLateral).mul(mouthHeight);
   const toothUnderside = float(1.0).sub(smoothstep(float(-0.55), float(0.25), normalWorldGeometry.y));
-  const spillGlow = exp(dMouthSpill.mul(dMouthSpill).negate().mul(0.0046))
+  const spillGlow = exp(dMouthSpill.mul(dMouthSpill).negate().mul(0.0034))
     .mul(mouthLateral)
     .mul(smoothstep(float(2.0), float(10.0), positionWorld.y))
-    .mul(float(1.0).sub(smoothstep(float(24.0), float(34.0), positionWorld.y)))
-    .mul(mix(float(0.18), float(1.0), toothUnderside));
+    .mul(float(1.0).sub(smoothstep(float(26.0), float(36.0), positionWorld.y)))
+    .mul(mix(float(0.22), float(1.0), toothUnderside));
 
-  const mouthEmissive = mix(deepEmberCol, mouthAmberCol, clamp(flameBounce.mul(1.15).add(coreBounce.mul(0.55)), float(0.0), float(1.0)))
-    .mul(flameBounce.mul(0.62).add(coreBounce.mul(0.28)).add(backWallBounce.mul(0.18)).add(spillGlow.mul(0.12)))
+  const mouthEmissive = mix(deepEmberCol, mouthAmberCol, clamp(flameBounce.mul(1.22).add(coreBounce.mul(0.6)), float(0.0), float(1.0)))
+    .mul(flameBounce.mul(1.05).add(coreBounce.mul(0.50)).add(backWallBounce.mul(0.34)).add(spillGlow.mul(0.24)))
     .mul(uniforms.uPulseMouth);
 
-  // Subtle continuation of GLB's native baked ember spots (strictly below bloom threshold 1.05!)
-  const existingAmberEmissive = eyeAmberCol.mul(bakedAmber.mul(0.35)).mul(uniforms.uPulseMouth);
+  // Subtle continuation of GLB's native baked ember spots (capped to avoid glare/bloom washout)
+  const existingAmberEmissive = eyeAmberCol.mul(bakedAmber.mul(0.58)).mul(uniforms.uPulseMouth);
 
   const totalEmissive = min(
     eyeGlowL.add(eyeGlowR).add(mouthEmissive).add(existingAmberEmissive),
-    vec3(0.78, 0.42, 0.16)
+    vec3(1.18, 0.66, 0.28)
   );
 
   mat.colorNode = albedo;
@@ -561,7 +561,7 @@ function createMultiScaleIslandMist(parent, centerX, centerZ, mouthWorld, uTime,
     speedX: 0.042,
     speedY: 0.012,
     noiseFreq: 0.032,
-    warmGain: 0.42,
+    warmGain: 0.72,
     faceClearance: false,
     nearCamFadeMin: 8.0,
     nearCamFadeMax: 30.0,
@@ -592,7 +592,7 @@ function createMultiScaleIslandMist(parent, centerX, centerZ, mouthWorld, uTime,
     speedX: 0.028,
     speedY: 0.008,
     noiseFreq: 0.020,
-    warmGain: 0.10,
+    warmGain: 0.16,
     faceClearance: true,
     nearCamFadeMin: 20.0,
     nearCamFadeMax: 60.0,
@@ -742,19 +742,19 @@ export async function createSkullIsland(scene, gltfLoader, pbrLayers) {
   }
   rootGroup.add(modelRoot);
 
-  // NO flat orange oval planes over the eye sockets — sockets stay deep black with faint buried ember!
-  // Only one faint compact haze tucked DEEP inside the mouth cavern behind the rock pillar.
-  const mouthHazePos = mouthCore.clone().lerp(mouthBack, 0.28);
-  createRecessedGlowHaze(rootGroup, mouthHazePos, 12.0, 10.5, 0xb84a10, 0.07, uniforms.uTime, uniforms.uPulseMouth, 8.9, 1);
+  // NO flat orange oval planes over the eye sockets — sockets stay dark with warm recessed depth.
+  // Only one compact low haze tucked DEEP inside the mouth cavern behind the rock pillar.
+  const mouthHazePos = mouthCore.clone().lerp(mouthBack, 0.26);
+  createRecessedGlowHaze(rootGroup, mouthHazePos, 13.5, 12.0, 0xd46016, 0.11, uniforms.uTime, uniforms.uPulseMouth, 8.9, 1);
 
   // Capped warm amber PointLights (3 total, castShadow = false -> zero shadow-map overhead!)
-  // Buried deep inside cavities with restrained range/intensity so rims, teeth & rocks stay moody dark.
-  const eyeLightL = new THREE.PointLight(0xc95a12, 38, 26, 2.0);
-  eyeLightL.position.copy(eyeBackL).lerp(eyeOpenL, 0.14);
-  const eyeLightR = new THREE.PointLight(0xc95a12, 38, 26, 2.0);
-  eyeLightR.position.copy(eyeBackR).lerp(eyeOpenR, 0.14);
-  const mouthLight = new THREE.PointLight(0xd15d14, 145, 68, 1.75);
-  mouthLight.position.copy(mouthCore).lerp(mouthSpill, 0.28);
+  // Low-to-medium range inside cavities so outer brows, teeth & rocks stay moody dark.
+  const eyeLightL = new THREE.PointLight(0xe6741b, 72, 32, 1.92);
+  eyeLightL.position.copy(eyeBackL).lerp(eyeOpenL, 0.19);
+  const eyeLightR = new THREE.PointLight(0xe6741b, 72, 32, 1.92);
+  eyeLightR.position.copy(eyeBackR).lerp(eyeOpenR, 0.19);
+  const mouthLight = new THREE.PointLight(0xe8731c, 255, 84, 1.60);
+  mouthLight.position.copy(mouthCore).lerp(mouthSpill, 0.34);
   mouthLight.position.y = Math.max(10.0, mouthLight.position.y);
   rootGroup.add(eyeLightL, eyeLightR, mouthLight);
 
@@ -779,11 +779,11 @@ export async function createSkullIsland(scene, gltfLoader, pbrLayers) {
     new THREE.Vector3(mouthSpill.x, 12.5, mouthSpill.z + 6.0),
   ];
   const oceanLightColors = [
-    new THREE.Color(0xc95a12),
-    new THREE.Color(0xc95a12),
-    new THREE.Color(0xd15d14),
+    new THREE.Color(0xe6741b),
+    new THREE.Color(0xe6741b),
+    new THREE.Color(0xe8731c),
   ];
-  const oceanLightIntensities = [3.5, 3.5, 9.5];
+  const oceanLightIntensities = [7.0, 7.0, 17.5];
 
   const stats = {
     meshCount: meshes.length,
@@ -829,13 +829,13 @@ export async function createSkullIsland(scene, gltfLoader, pbrLayers) {
       if (sceneFog?.color) uniforms.uFogColor.value.copy(sceneFog.color);
       if (typeof sceneFog?.density === 'number') uniforms.uFogDensity.value = sceneFog.density;
 
-      eyeLightL.intensity = 38 * pL;
-      eyeLightR.intensity = 38 * pR;
-      mouthLight.intensity = 145 * pM;
+      eyeLightL.intensity = 72 * pL;
+      eyeLightR.intensity = 72 * pR;
+      mouthLight.intensity = 255 * pM;
 
-      oceanLightIntensities[0] = 3.5 * pL;
-      oceanLightIntensities[1] = 3.5 * pR;
-      oceanLightIntensities[2] = 9.5 * pM;
+      oceanLightIntensities[0] = 7.0 * pL;
+      oceanLightIntensities[1] = 7.0 * pR;
+      oceanLightIntensities[2] = 17.5 * pM;
     },
   };
 }
