@@ -19,7 +19,7 @@ import { updateHullMaskSlot } from './hullMask.js';
 import { createSpyglass } from './spyglass.js';
 import { createSeaChart, applyPlayerHullSilhouette } from './seaChart.js';
 
-const HULL_SVG_W = 236;
+const HULL_SVG_W = 260;
 
 const canvas = document.getElementById('scene-canvas');
 const loadingOverlay = document.getElementById('loading-overlay');
@@ -35,7 +35,8 @@ const oceanLabPanel = document.getElementById('ocean-lab-panel');
 const goldCount = document.getElementById('gold-count');
 const killsCount = document.getElementById('kills-count');
 
-// Zone D: Bottom-left frameless player-only hull silhouette HP drain gauge
+// Zone D: Bottom-left frameless player-only full-rigged ship silhouette HP drain gauge
+const playerHullGauge = document.getElementById('player-hull-gauge');
 const hullFillRect = document.getElementById('hull-fill-rect');
 const hullSeamLine = document.getElementById('hull-seam-line');
 const playerHpText = document.getElementById('player-hp-text');
@@ -606,6 +607,7 @@ async function init() {
     hullW: '',
     hullSeamX: '',
     hullSeamOp: '',
+    hullLow: null,
     wheelTransform: '',
     shipName: '',
     gold: '',
@@ -758,6 +760,11 @@ async function init() {
         hullSeamLine.setAttribute('x1', wStr);
         hullSeamLine.setAttribute('x2', wStr);
         hullSeamLine.setAttribute('opacity', opStr);
+      }
+      const isLow = hpFrac < 0.35;
+      if (playerHullGauge && hudCache.hullLow !== isLow) {
+        hudCache.hullLow = isLow;
+        playerHullGauge.classList.toggle('is-low-hp', isLow);
       }
     }
     if (playerHpText) {

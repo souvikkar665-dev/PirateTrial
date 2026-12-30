@@ -49,36 +49,76 @@ function bakeWorldMapCanvas(landGrid) {
     const d = sdf[i];
     const p = i * 4;
     if (d <= -14) {
-      // Deep interior island ridge (dark inked sepia-charcoal)
-      data[p] = 46;
-      data[p + 1] = 36;
-      data[p + 2] = 24;
-      data[p + 3] = 235;
+      // Elevated island interior ridge (rich dark sepia-umber cartography)
+      data[p] = 36;
+      data[p + 1] = 28;
+      data[p + 2] = 18;
+      data[p + 3] = 248;
     } else if (d <= -3.5) {
-      // Island body (aged sepia-olive cartography fill)
+      // Island body (warm weathered olive-sepia contrasting clearly against sea-blue glaze)
+      data[p] = 74;
+      data[p + 1] = 60;
+      data[p + 2] = 39;
+      data[p + 3] = 240;
+    } else if (d <= 0.8) {
+      // Crisp dark-inked shoreline contour
+      data[p] = 18;
+      data[p + 1] = 13;
+      data[p + 2] = 9;
+      data[p + 3] = 252;
+    } else if (d <= 7.5) {
+      // Delicate parchment-tan shallow shoal contour ring
+      data[p] = 166;
+      data[p + 1] = 186;
+      data[p + 2] = 182;
+      data[p + 3] = 92;
+    } else if (d <= 18) {
+      // Outer bathymetric contour wash
       data[p] = 68;
-      data[p + 1] = 55;
-      data[p + 2] = 37;
-      data[p + 3] = 225;
-    } else if (d <= 1.2) {
-      // Crisp inked coastline edge
-      data[p] = 24;
-      data[p + 1] = 17;
-      data[p + 2] = 11;
-      data[p + 3] = 250;
-    } else if (d <= 14) {
-      // Faint cartographic shallow contour hatching wash
-      data[p] = 132;
-      data[p + 1] = 108;
-      data[p + 2] = 74;
-      data[p + 3] = 58;
+      data[p + 1] = 128;
+      data[p + 2] = 148;
+      data[p + 3] = 56;
     } else {
-      // Open sea -> transparent so aged parchment grain shows cleanly underneath
+      // Open sea -> transparent so glazed sea-blue parchment shows clearly underneath
       data[p + 3] = 0;
     }
   }
   octx.putImageData(img, 0, 0);
   return off;
+}
+
+function populateChartBezel() {
+  const ticksG = document.getElementById('chart-degree-ticks');
+  const rivetsG = document.getElementById('chart-bezel-rivets');
+  if (ticksG && !ticksG.hasChildNodes()) {
+    let tHtml = '';
+    for (let deg = 0; deg < 360; deg += 5) {
+      const rad = (deg * Math.PI) / 180;
+      const isCard = deg % 90 === 0;
+      const isMajor = deg % 30 === 0;
+      const isMed = deg % 15 === 0;
+      const rOut = 88.2;
+      const rIn = isCard ? 80.8 : isMajor ? 81.8 : isMed ? 83.2 : 85.0;
+      const x1 = (100 + Math.sin(rad) * rIn).toFixed(2);
+      const y1 = (100 - Math.cos(rad) * rIn).toFixed(2);
+      const x2 = (100 + Math.sin(rad) * rOut).toFixed(2);
+      const y2 = (100 - Math.cos(rad) * rOut).toFixed(2);
+      const sw = isCard ? 1.5 : isMajor ? 1.15 : isMed ? 0.85 : 0.55;
+      const op = isCard ? 0.96 : isMajor ? 0.82 : isMed ? 0.62 : 0.36;
+      tHtml += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#f2d68f" stroke-width="${sw}" opacity="${op}"/>`;
+    }
+    ticksG.innerHTML = tHtml;
+  }
+  if (rivetsG && !rivetsG.hasChildNodes()) {
+    let rHtml = '';
+    for (let i = 0; i < 8; i++) {
+      const ang = ((i * 45 + 22.5) * Math.PI) / 180;
+      const cx = (100 + Math.sin(ang) * 92.6).toFixed(2);
+      const cy = (100 - Math.cos(ang) * 92.6).toFixed(2);
+      rHtml += `<circle cx="${cx}" cy="${cy}" r="1.75" fill="#edd086" stroke="#241606" stroke-width="0.6"/>`;
+    }
+    rivetsG.innerHTML = rHtml;
+  }
 }
 
 export function createSeaChart(landGrid, harborPos) {
@@ -90,6 +130,7 @@ export function createSeaChart(landGrid, harborPos) {
   }
 
   const ctx = canvas.getContext('2d');
+  populateChartBezel();
   const bakedMap = bakeWorldMapCanvas(landGrid);
   const worldHalf = landGrid?.worldHalf || 920;
   const worldSpan = worldHalf * 2;
@@ -109,9 +150,9 @@ export function createSeaChart(landGrid, harborPos) {
     ctx.arc(CHART_HALF, CHART_HALF, CHART_HALF - 1.5, 0, Math.PI * 2);
     ctx.clip();
 
-    // Subtle faded rhumb-grid lines for authentic nautical parchment feel
-    ctx.strokeStyle = 'rgba(34, 24, 15, 0.22)';
-    ctx.lineWidth = 0.7;
+    // Faint nautical parchment rhumb lines & subtle abyssal compass-rose watermark
+    ctx.strokeStyle = 'rgba(208, 224, 228, 0.16)';
+    ctx.lineWidth = 0.65;
     const gridStep = 180;
     const offX = ((-playerPos.x % gridStep) * pxPerMeter);
     const offZ = ((-playerPos.z % gridStep) * pxPerMeter);
@@ -124,6 +165,14 @@ export function createSeaChart(landGrid, harborPos) {
       ctx.moveTo(0, gz);
       ctx.lineTo(CHART_SIZE, gz);
     }
+    ctx.stroke();
+
+    // Faint sea-blue rhumb diagonals through chart center (cartography texture, NOT watch hands)
+    ctx.strokeStyle = 'rgba(214, 228, 232, 0.08)';
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(CHART_SIZE, CHART_SIZE);
+    ctx.moveTo(CHART_SIZE, 0); ctx.lineTo(0, CHART_SIZE);
     ctx.stroke();
 
     // 1. Pre-baked island/landmass silhouettes centered on player ship (North-up)
@@ -168,18 +217,18 @@ export function createSeaChart(landGrid, harborPos) {
         const isBoss = !!e.def?.isBoss;
         const isLocked = lockedEnemy && e.id === lockedEnemy.id;
         const shipSz = isBoss ? 6.2 : isLocked ? 5.2 : 4.4;
-        const stroke = isLocked ? '#ffe494' : isBoss ? '#e5b84b' : '#290707';
-        drawMiniShip(ctx, ex, ez, e.heading || 0, shipSz, isBoss ? '#d11c1c' : '#b82520', stroke);
+        const stroke = isLocked ? '#ffe9a4' : isBoss ? '#f0c558' : '#260505';
+        drawMiniShip(ctx, ex, ez, e.heading || 0, shipSz, isBoss ? '#ff2a24' : '#e03128', stroke);
       }
     }
 
-    // 4. Blue player ship miniature at chart center with heading
-    drawMiniShip(ctx, CHART_HALF, CHART_HALF, playerHeading, 5.6, '#2d7cd6', '#0c1f3a');
+    // 4. High-contrast blue player ship miniature at chart center with heading
+    drawMiniShip(ctx, CHART_HALF, CHART_HALF, playerHeading, 5.8, '#46abff', '#071d36');
 
-    // Subtle soft inked vignette edge inside glass
-    const vig = ctx.createRadialGradient(CHART_HALF, CHART_HALF, CHART_HALF * 0.62, CHART_HALF, CHART_HALF, CHART_HALF);
+    // Subtle sea-soaked vignette edge inside bronze collar
+    const vig = ctx.createRadialGradient(CHART_HALF, CHART_HALF, CHART_HALF * 0.58, CHART_HALF, CHART_HALF, CHART_HALF);
     vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, 'rgba(18,12,7,0.48)');
+    vig.addColorStop(1, 'rgba(5,16,24,0.56)');
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, CHART_SIZE, CHART_SIZE);
 
@@ -222,71 +271,163 @@ export function createSeaChart(landGrid, harborPos) {
 }
 
 /**
- * Class-specific detailed broadside hull silhouettes for the frameless bottom-left
- * player-only HP drain gauge (viewBox 0 0 236 74).
+ * Deterministic class-specific FULL-RIGGED ship silhouettes (hull, bowsprit, masts,
+ * yards, billowing sails/cloth & pennants) for the frameless bottom-left player-only
+ * HP drain gauge (viewBox 0 0 260 128). Zero random/procedural shapes.
  */
 export const PLAYER_HULL_SILHOUETTES = {
   tutorial_ghost: {
-    path: 'M 10 34 L 28 32 L 38 42 L 72 44 L 116 40 L 146 30 L 178 26 L 204 20 L 216 26 L 214 52 L 194 64 L 54 64 L 28 56 Z',
-    ports: [66, 92, 118, 144, 170],
-    portY: 50,
-    ribLines: 'M 38 46 L 198 34 M 50 56 L 198 54 M 150 32 L 150 62',
+    // Broken crooked masts, drooping bowsprit & tattered shredded sails (Cursed Starter Wreck)
+    path: [
+      'M 18 76 L 56 88 L 78 90 L 146 86 L 176 74 L 210 66 L 222 72 L 220 100 L 200 116 L 66 116 L 44 106 Z', // Hull
+      'M 76 80 L 66 44 Q 82 50 92 42 L 88 58 L 96 64 L 84 74 L 90 82 Z',                                      // Tattered fore sail
+      'M 118 82 L 128 24 Q 148 34 162 28 L 154 44 L 164 52 L 152 64 L 158 76 L 138 72 L 124 84 Z',          // Broken main tattered sail
+      'M 168 74 L 180 42 Q 192 46 200 40 L 196 58 L 186 70 Z',                                               // Shredded mizzen sail
+    ].join(' '),
+    masts: 'M 78 88 L 62 32 M 126 86 L 132 16 M 176 76 L 184 30 M 54 88 L 12 72 M 58 46 L 94 40 M 114 38 L 164 28 M 112 58 L 162 50 M 168 50 L 202 42',
+    rig: 'M 14 73 L 62 34 L 132 18 L 184 32 L 218 68 M 74 88 L 66 46 M 122 86 L 130 34 M 174 76 L 182 44',
+    ribLines: 'M 52 94 L 214 82 M 58 106 L 212 104 M 162 78 L 162 114',
+    ports: [78, 102, 126, 150, 174],
+    portY: 98,
   },
   armed_schooner: {
-    path: 'M 6 24 L 46 34 L 64 40 L 146 40 L 182 32 L 204 28 L 212 38 L 204 56 L 178 64 L 54 64 L 30 52 L 24 38 Z',
-    ports: [84, 116, 148],
-    portY: 48,
-    ribLines: 'M 56 44 L 194 42 M 60 55 L 194 54',
+    // Sleek low-freeboard hull, long raked bowsprit, 2 tall fore-and-aft gaff sails + jib
+    path: [
+      'M 10 66 L 54 82 L 76 86 L 160 86 L 194 78 L 220 74 L 226 84 L 216 106 L 190 116 L 64 116 L 44 102 L 38 86 Z', // Hull
+      'M 14 68 L 78 18 L 80 68 Q 52 72 14 68 Z',                                                                       // Long flying jib
+      'M 88 22 L 122 34 Q 134 56 124 82 L 88 82 Z',                                                                    // Fore gaff sail
+      'M 134 14 L 178 28 Q 192 52 178 78 L 134 80 Z',                                                                  // Main gaff sail
+      'M 134 12 L 162 18 L 134 26 Z',                                                                                  // Main pennant
+    ].join(' '),
+    masts: 'M 88 86 L 86 14 M 134 86 L 132 8 M 52 82 L 8 64 M 88 22 L 124 34 M 134 14 L 178 28 M 88 78 L 124 78 M 134 76 L 182 74',
+    rig: 'M 10 65 L 86 16 L 132 10 L 218 76 M 86 16 L 60 84 M 132 10 L 114 86',
+    ribLines: 'M 64 94 L 216 90 M 68 106 L 210 105',
+    ports: [94, 128, 162],
+    portY: 96,
   },
   heavy_brigantine: {
-    path: 'M 6 26 L 42 35 L 56 38 L 146 38 L 178 28 L 212 24 L 218 36 L 210 58 L 184 65 L 52 65 L 28 54 L 22 39 Z',
-    ports: [72, 100, 128, 156],
-    portY: 47,
-    ribLines: 'M 48 43 L 206 40 M 54 55 L 204 54 M 168 30 L 168 62',
+    // Sturdy hull, square-rigged foremast + gaff/topsail mainmast, 4 gunports
+    path: [
+      'M 10 64 L 52 82 L 70 86 L 156 86 L 190 76 L 222 70 L 228 84 L 218 108 L 192 117 L 60 117 L 40 102 L 36 86 Z', // Hull
+      'M 14 66 L 84 18 L 80 72 Q 48 72 14 66 Z',                                                                       // Jib
+      'M 72 24 Q 98 20 118 24 Q 124 38 116 50 Q 94 46 72 50 Z',                                                        // Fore topsail
+      'M 68 54 Q 96 50 120 54 Q 126 68 118 82 Q 92 78 68 82 Z',                                                        // Fore course
+      'M 136 16 L 178 30 Q 194 54 180 80 L 136 80 Z',                                                                  // Main gaff sail
+      'M 136 14 L 166 18 L 136 22 Z',                                                                                  // Pennant
+    ].join(' '),
+    masts: 'M 94 86 L 94 12 M 136 86 L 136 8 M 50 82 L 8 62 M 68 24 L 120 24 M 66 54 L 122 54 M 136 16 L 180 30 M 136 76 L 186 74',
+    rig: 'M 10 63 L 94 14 L 136 10 L 220 72 M 94 16 L 76 86 M 136 12 L 120 86',
+    ribLines: 'M 56 93 L 218 86 M 62 106 L 212 105 M 176 78 L 176 114',
+    ports: [84, 112, 140, 168],
+    portY: 96,
   },
   merchant_raider_galleon: {
-    path: 'M 8 28 L 42 32 L 54 36 L 132 36 L 158 22 L 196 14 L 218 18 L 220 42 L 210 60 L 184 66 L 52 66 L 28 56 L 22 40 Z',
-    ports: [68, 92, 116, 140, 164],
-    portY: 48,
-    ribLines: 'M 46 42 L 210 35 M 52 55 L 206 54 M 156 24 L 156 64 M 186 18 L 186 62',
+    // High stern castle, rounded beakhead, 3 masts (fore/main square, mizzen lateen), 5 gunports
+    path: [
+      'M 10 68 L 48 80 L 66 84 L 144 84 L 172 68 L 208 58 L 228 62 L 230 92 L 218 110 L 192 118 L 58 118 L 36 104 L 32 86 Z', // Hull
+      'M 20 78 L 44 74 L 42 90 L 22 90 Z',                                                                                      // Spritsail
+      'M 64 30 Q 86 26 104 30 Q 110 42 102 52 Q 82 48 64 52 Z',                                                                 // Fore topsail
+      'M 60 56 Q 86 52 106 56 Q 112 70 104 82 Q 82 78 60 82 Z',                                                                 // Fore course
+      'M 118 16 Q 144 12 164 16 Q 170 30 162 42 Q 140 38 118 42 Z',                                                             // Main topsail
+      'M 114 46 Q 144 42 166 46 Q 174 64 164 80 Q 138 76 114 80 Z',                                                             // Main course
+      'M 176 32 L 214 54 Q 204 66 176 68 Z',                                                                                    // Mizzen lateen
+      'M 141 12 L 168 15 L 141 18 Z',                                                                                           // Pennant
+    ].join(' '),
+    masts: 'M 84 84 L 84 18 M 141 84 L 141 8 M 186 68 L 186 24 M 46 80 L 8 64 M 62 30 L 106 30 M 58 56 L 108 56 M 116 16 L 166 16 M 112 46 L 168 46 M 170 28 L 218 56',
+    rig: 'M 10 65 L 84 20 L 141 10 L 186 26 L 226 60 M 84 22 L 66 84 M 141 12 L 124 84',
+    ribLines: 'M 50 92 L 224 76 M 56 106 L 216 105 M 168 72 L 168 116 M 196 62 L 196 114',
+    ports: [72, 98, 124, 150, 176],
+    portY: 96,
   },
   royal_war_frigate: {
-    path: 'M 6 26 L 44 31 L 56 34 L 144 34 L 168 20 L 212 16 L 224 26 L 218 58 L 190 66 L 46 66 L 24 54 L 20 38 Z',
-    ports: [62, 84, 106, 128, 150, 172],
-    portY: 46,
-    ribLines: 'M 44 40 L 216 34 M 48 53 L 212 52 M 162 24 L 162 64',
+    // Sleek long warship frigate, raised quarterdeck, 3 tall square-rigged masts + jib, 6 gunports
+    path: [
+      'M 8 64 L 50 78 L 68 82 L 154 82 L 180 66 L 220 60 L 234 72 L 226 106 L 198 118 L 56 118 L 34 104 L 30 84 Z', // Hull
+      'M 12 66 L 78 16 L 70 68 Q 42 70 12 66 Z',                                                                     // Flying jib
+      'M 64 20 Q 84 17 100 20 Q 106 30 98 38 Q 80 35 64 38 Z',                                                       // Fore t'gallant
+      'M 58 42 Q 84 38 104 42 Q 110 56 102 68 Q 80 64 58 68 Z',                                                      // Fore topsail
+      'M 116 14 Q 140 10 158 14 Q 164 25 156 34 Q 136 31 116 34 Z',                                                  // Main t'gallant
+      'M 112 38 Q 140 34 162 38 Q 170 52 160 66 Q 136 62 112 66 Z',                                                  // Main topsail
+      'M 112 68 Q 140 65 162 68 L 158 80 L 112 80 Z',                                                                // Main course
+      'M 178 24 Q 198 20 212 24 Q 218 38 210 50 Q 192 46 178 50 Z',                                                  // Mizzen topsail
+      'M 178 52 L 220 58 Q 212 68 178 68 Z',                                                                         // Mizzen spanker
+      'M 138 10 L 168 13 L 138 16 Z',                                                                                // War pennant
+    ].join(' '),
+    masts: 'M 82 82 L 82 12 M 138 82 L 138 6 M 194 68 L 194 16 M 48 78 L 6 60 M 62 20 L 102 20 M 56 42 L 106 42 M 114 14 L 160 14 M 110 38 L 164 38 M 176 24 L 214 24',
+    rig: 'M 8 61 L 82 14 L 138 8 L 194 18 L 230 66 M 82 16 L 64 82 M 138 10 L 122 82 M 194 20 L 178 68',
+    ribLines: 'M 48 90 L 228 74 M 54 104 L 220 103 M 172 70 L 172 116',
+    ports: [68, 92, 116, 140, 164, 188],
+    portY: 94,
   },
   black_flag_man_o_war: {
-    path: 'M 6 24 L 40 28 L 52 24 L 138 28 L 164 14 L 214 10 L 226 24 L 220 59 L 194 67 L 44 67 L 22 55 L 18 36 Z',
-    ports: [56, 78, 100, 122, 144, 166, 188],
-    portY: 44,
-    ribLines: 'M 40 36 L 218 29 M 44 49 L 216 47 M 48 59 L 208 58 M 160 16 L 160 65',
+    // Heavy twin-deck warship, tall stern lantern gallery, 3 towering masts + swallow-tail pennant, 7 gunports
+    path: [
+      'M 8 64 L 46 76 L 62 74 L 148 76 L 176 58 L 224 52 L 238 68 L 232 108 L 204 119 L 52 119 L 30 104 L 26 84 Z', // Heavy hull
+      'M 12 66 L 78 14 L 68 68 Q 40 70 12 66 Z',                                                                     // Double jib
+      'M 60 18 Q 82 14 98 18 Q 104 28 96 36 Q 78 33 60 36 Z',                                                        // Fore royal/t'gallant
+      'M 54 40 Q 82 36 102 40 Q 108 54 100 66 Q 78 62 54 66 Z',                                                      // Fore topsail
+      'M 112 12 Q 138 8 158 12 Q 164 23 156 32 Q 134 29 112 32 Z',                                                   // Main t'gallant
+      'M 108 36 Q 138 32 162 36 Q 170 50 160 62 Q 134 58 108 62 Z',                                                  // Main topsail
+      'M 108 64 Q 138 61 162 64 L 158 76 L 108 76 Z',                                                                // Main course
+      'M 176 20 Q 198 16 214 20 Q 220 34 212 46 Q 192 42 176 46 Z',                                                  // Mizzen topsail
+      'M 178 48 L 226 52 Q 218 62 178 64 Z',                                                                         // Spanker
+      'M 136 8 L 176 11 L 164 14 L 176 17 L 136 15 Z',                                                               // Swallow-tail flag
+    ].join(' '),
+    masts: 'M 79 76 L 79 10 M 136 76 L 136 4 M 196 58 L 196 14 M 44 76 L 6 58 M 58 18 L 100 18 M 52 40 L 104 40 M 110 12 L 160 12 M 106 36 L 164 36 M 174 20 L 216 20',
+    rig: 'M 8 59 L 79 12 L 136 6 L 196 16 L 234 58 M 79 14 L 62 76 M 136 8 L 118 76 M 196 18 L 180 60',
+    ribLines: 'M 42 86 L 232 66 M 48 98 L 228 92 M 54 110 L 220 108 M 170 62 L 170 116',
+    ports: [60, 82, 104, 126, 148, 170, 192],
+    portY: 92,
   },
   sovereign_dreadnought: {
-    path: 'M 4 30 L 32 22 L 46 20 L 72 24 L 140 24 L 168 10 L 216 8 L 230 18 L 224 58 L 198 68 L 42 68 L 20 58 L 10 44 Z',
-    ports: [54, 74, 94, 114, 134, 154, 174, 194],
-    portY: 42,
-    ribLines: 'M 36 33 L 222 25 M 38 45 L 220 43 M 42 57 L 212 56 M 164 12 L 164 66 M 192 10 L 192 64',
+    // Colossal flagship three-decker, ornate elevated triple gallery, 3 full-canvas masts + spritsail, 8 gunports
+    path: [
+      'M 6 66 L 38 72 L 54 70 L 146 72 L 176 52 L 226 44 L 244 58 L 238 106 L 208 120 L 48 120 L 26 106 L 18 84 Z', // Colossal hull
+      'M 10 66 L 76 12 L 64 68 Q 38 70 10 66 Z',                                                                     // Outer flying jib
+      'M 22 76 L 44 72 L 42 86 L 22 86 Z',                                                                           // Spritsail
+      'M 58 16 Q 82 12 100 16 Q 106 27 98 35 Q 78 32 58 35 Z',                                                       // Fore t'gallant
+      'M 52 38 Q 82 34 104 38 Q 112 52 102 64 Q 76 60 52 64 Z',                                                      // Fore topsail
+      'M 110 10 Q 138 6 160 10 Q 168 22 158 31 Q 134 27 110 31 Z',                                                   // Main royal
+      'M 106 34 Q 140 30 164 34 Q 174 48 162 60 Q 134 56 106 60 Z',                                                  // Main topsail
+      'M 106 62 Q 140 59 164 62 L 160 74 L 106 74 Z',                                                                // Main course
+      'M 176 16 Q 200 12 218 16 Q 226 30 216 42 Q 194 38 176 42 Z',                                                  // Mizzen topsail
+      'M 178 44 L 230 46 Q 220 58 178 60 Z',                                                                         // Royal spanker
+      'M 136 6 L 178 9 L 166 13 L 178 16 L 136 14 Z',                                                                // Royal standard
+    ].join(' '),
+    masts: 'M 78 72 L 78 8 M 136 72 L 136 2 M 198 52 L 198 10 M 40 72 L 4 56 M 56 16 L 102 16 M 50 38 L 106 38 M 108 10 L 162 10 M 104 34 L 166 34 M 174 16 L 220 16',
+    rig: 'M 6 58 L 78 10 L 136 4 L 198 12 L 240 52 M 78 12 L 58 72 M 136 6 L 116 72 M 198 14 L 180 54',
+    ribLines: 'M 38 82 L 238 60 M 42 94 L 234 84 M 46 108 L 224 106 M 172 56 L 172 118 M 202 48 L 202 116',
+    ports: [56, 76, 96, 116, 136, 156, 176, 196],
+    portY: 90,
   },
 };
 
 export function applyPlayerHullSilhouette(shipId) {
-  const spec = PLAYER_HULL_SILHOUETTES[shipId] || PLAYER_HULL_SILHOUETTES.armed_schooner;
+  const spec = PLAYER_HULL_SILHOUETTES[shipId];
+  if (!spec) {
+    console.error(`[seaChart] Missing deterministic full-rigged silhouette for player shipId: "${shipId}"`);
+    return false;
+  }
   const clipPath = document.getElementById('hull-clip-path');
   const charPath = document.getElementById('hull-char-path');
   const outlinePath = document.getElementById('hull-outline-path');
+  const mastPath = document.getElementById('hull-mast-path');
+  const rigPath = document.getElementById('hull-rig-path');
   const ribPath = document.getElementById('hull-rib-path');
   const portsGroup = document.getElementById('hull-ports-group');
 
   if (clipPath) clipPath.setAttribute('d', spec.path);
   if (charPath) charPath.setAttribute('d', spec.path);
   if (outlinePath) outlinePath.setAttribute('d', spec.path);
+  if (mastPath) mastPath.setAttribute('d', spec.masts);
+  if (rigPath) rigPath.setAttribute('d', spec.rig);
   if (ribPath) ribPath.setAttribute('d', spec.ribLines);
   if (portsGroup) {
     let html = '';
     for (let i = 0; i < spec.ports.length; i++) {
-      html += `<rect x="${spec.ports[i]}" y="${spec.portY}" width="6" height="5.5" rx="0.8" fill="#0d0706" stroke="#d4c096" stroke-width="0.9"/>`;
+      html += `<rect x="${spec.ports[i]}" y="${spec.portY}" width="5.5" height="5" rx="0.6" fill="#0d0706" stroke="#dec99c" stroke-width="0.85"/>`;
     }
     portsGroup.innerHTML = html;
   }
+  return true;
 }

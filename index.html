@@ -91,27 +91,51 @@
     </div>
   </div>
 
-  <!-- ═══ ZONE C: TOP-RIGHT INTEGRATED CIRCULAR SEA CHART (Weathered Bronze & Parchment) ═══ -->
+  <!-- ═══ ZONE C: TOP-RIGHT INTEGRATED CIRCULAR SEA CHART (Glazed Parchment & Antique Brass Instrument) ═══ -->
   <div id="sea-chart-wrap" aria-label="Sea Chart">
     <div class="chart-bronze-ring">
-      <!-- Outer-rim-only ultra-short cardinal ticks & engraved degree labels -->
+      <!-- Static inline SVG nautical bezel: beveled brass, scallops, rope groove, 72 degree ticks & rivets (zero SVG filters) -->
+      <svg id="chart-bezel-svg" class="chart-bezel-svg" viewBox="0 0 200 200" aria-hidden="true">
+        <defs>
+          <radialGradient id="bezel-brass-grad" cx="36%" cy="28%" r="74%">
+            <stop offset="0%" stop-color="#c9a559" />
+            <stop offset="38%" stop-color="#7c5c26" />
+            <stop offset="72%" stop-color="#3c2a11" />
+            <stop offset="100%" stop-color="#171007" />
+          </radialGradient>
+          <linearGradient id="bezel-rim-edge" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#f2d792" />
+            <stop offset="50%" stop-color="#9e7a35" />
+            <stop offset="100%" stop-color="#402d12" />
+          </linearGradient>
+        </defs>
+        <!-- Scalloped antique outer flange -->
+        <circle cx="100" cy="100" r="95" fill="url(#bezel-brass-grad)" stroke="url(#bezel-rim-edge)" stroke-width="2.2" />
+        <circle cx="100" cy="100" r="90.5" fill="none" stroke="rgba(24,15,6,0.78)" stroke-width="1.2" />
+        <circle cx="100" cy="100" r="89" fill="none" stroke="rgba(244,218,154,0.34)" stroke-width="0.9" />
+        <!-- Engraved inner cable/rope collar around parchment opening -->
+        <circle cx="100" cy="100" r="80.2" fill="#171007" stroke="url(#bezel-rim-edge)" stroke-width="1.5" />
+        <circle cx="100" cy="100" r="78.8" fill="none" stroke="rgba(218,184,108,0.42)" stroke-width="0.8" stroke-dasharray="2.4 2.4" />
+        <!-- Static degree ticks & embossed bronze rivets populated once on load by seaChart.js -->
+        <g id="chart-degree-ticks"></g>
+        <g id="chart-bezel-rivets"></g>
+      </svg>
+
+      <!-- Outer-rim-only engraved N / E / S / W cardinal brass markers -->
       <span class="chart-cardinal cc-n">N</span>
       <span class="chart-cardinal cc-e">E</span>
       <span class="chart-cardinal cc-s">S</span>
       <span class="chart-cardinal cc-w">W</span>
-      <span class="chart-tick ct-ne"></span>
-      <span class="chart-tick ct-se"></span>
-      <span class="chart-tick ct-sw"></span>
-      <span class="chart-tick ct-nw"></span>
 
-      <!-- Tiny low-profile heading pointer locked STRICTLY to the outer rim -->
+      <!-- Sculpted low-profile beveled brass heading chevron locked STRICTLY to the outer rim -->
       <div id="chart-rim-pointer" class="chart-rim-pointer" aria-hidden="true">
         <span class="rim-pointer-notch"></span>
       </div>
 
-      <!-- Circular parchment interior + throttled 10 Hz 2D Canvas -->
+      <!-- Circular parchment interior preserved intact + moody abyssal sea-blue glaze + throttled 10 Hz 2D Canvas -->
       <div class="chart-parchment-disc">
         <img class="chart-parchment-tex" src="./ui/parchment-grain.png" alt="" aria-hidden="true" draggable="false" />
+        <div class="chart-ocean-glaze" aria-hidden="true"></div>
         <canvas id="sea-chart-canvas" width="156" height="156"></canvas>
       </div>
     </div>
@@ -122,39 +146,42 @@
   <div id="dock-prompt" hidden></div>
   <div id="toast-banner" hidden></div>
 
-  <!-- ═══ ZONE D: BOTTOM-LEFT FRAMELESS PLAYER-ONLY HULL SILHOUETTE GAUGE ═══ -->
+  <!-- ═══ ZONE D: BOTTOM-LEFT FRAMELESS PLAYER-ONLY FULL-RIGGED SHIP SILHOUETTE GAUGE (Wave 3) ═══ -->
   <div id="player-hull-gauge" aria-label="Player Ship Hull Integrity">
-    <svg id="player-hull-svg" viewBox="0 0 236 74" width="236" height="74" role="img" aria-label="Hull Silhouette">
+    <svg id="player-hull-svg" viewBox="0 0 260 128" width="224" height="110" role="img" aria-label="Full Ship Silhouette">
       <defs>
         <clipPath id="hull-silhouette-clip">
-          <path id="hull-clip-path" d="M 6 24 L 46 34 L 64 40 L 146 40 L 182 32 L 204 28 L 212 38 L 204 56 L 178 64 L 54 64 L 30 52 L 24 38 Z" />
+          <path id="hull-clip-path" d="" />
         </clipPath>
         <linearGradient id="hull-crimson-opaque" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="#a3151b" />
-          <stop offset="52%" stop-color="#7c0b10" />
-          <stop offset="100%" stop-color="#4e0608" />
+          <stop offset="0%" stop-color="#a8151c" />
+          <stop offset="48%" stop-color="#7c0a0f" />
+          <stop offset="100%" stop-color="#480507" />
+        </linearGradient>
+        <linearGradient id="hull-crimson-low" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#d42222" />
+          <stop offset="55%" stop-color="#960c0e" />
+          <stop offset="100%" stop-color="#4d0405" />
         </linearGradient>
       </defs>
 
-      <!-- Dark charred depleted wood interior exposed where damaged -->
-      <path id="hull-char-path"
-        d="M 6 24 L 46 34 L 64 40 L 146 40 L 182 32 L 204 28 L 212 38 L 204 56 L 178 64 L 54 64 L 30 52 L 24 38 Z"
-        fill="#140b09" />
+      <!-- Dark charred depleted wood/canvas interior exposed where damaged -->
+      <path id="hull-char-path" d="" fill="#140b09" />
 
-      <!-- Opaque, deeply saturated dark-crimson HP fill clipped strictly to player hull silhouette -->
+      <!-- Opaque, deeply saturated dark-crimson HP fill clipped across full hull, masts & sails -->
       <g clip-path="url(#hull-silhouette-clip)">
-        <rect id="hull-fill-rect" x="0" y="0" width="236" height="74" fill="url(#hull-crimson-opaque)" />
-        <line id="hull-seam-line" x1="236" y1="0" x2="236" y2="74" stroke="#260303" stroke-width="2.5" opacity="0" />
+        <rect id="hull-fill-rect" x="0" y="0" width="260" height="128" fill="url(#hull-crimson-opaque)" />
+        <line id="hull-seam-line" x1="260" y1="0" x2="260" y2="128" stroke="#e0562c" stroke-width="2.2" opacity="0" />
       </g>
 
-      <!-- Hull deck planking rib lines & gunports -->
-      <path id="hull-rib-path" d="M 56 44 L 194 42 M 60 55 L 194 54" fill="none" stroke="rgba(220, 198, 152, 0.30)" stroke-width="0.9" />
+      <!-- Crisp rigging, bowsprit, masts, yards, plank ribs & gunports -->
+      <path id="hull-rig-path" d="" fill="none" stroke="rgba(228, 206, 162, 0.54)" stroke-width="1.05" stroke-linecap="round" />
+      <path id="hull-mast-path" d="" fill="none" stroke="#d9c69e" stroke-width="1.8" stroke-linecap="round" />
+      <path id="hull-rib-path" d="" fill="none" stroke="rgba(220, 198, 152, 0.34)" stroke-width="0.9" />
       <g id="hull-ports-group"></g>
 
-      <!-- Crisp bone-parchment engraved silhouette outline -->
-      <path id="hull-outline-path"
-        d="M 6 24 L 46 34 L 64 40 L 146 40 L 182 32 L 204 28 L 212 38 L 204 56 L 178 64 L 54 64 L 30 52 L 24 38 Z"
-        fill="none" stroke="#d9c69e" stroke-width="1.9" stroke-linejoin="round" />
+      <!-- Etched bone-parchment full-ship outline (hull + sails/cloth) -->
+      <path id="hull-outline-path" d="" fill="none" stroke="#e2cfa4" stroke-width="1.55" stroke-linejoin="round" stroke-linecap="round" />
     </svg>
 
     <div class="hull-meta-line">
