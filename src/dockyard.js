@@ -260,13 +260,9 @@ export function createDockyard(gameState, ship, hooks = {}) {
       gameState.state.inSafeZone = inZone;
 
       if (promptEl) {
-        if (gameState.state.mode === 'main' && inZone && !gameState.state.shipyardOpen) {
-          if (gameState.isInCombat(elapsedTime)) {
-            const rem = Math.ceil(gameState.getCombatLockRemaining(elapsedTime));
-            promptEl.innerHTML = `<span class="dock-lock">Combat Lock (${rem}s) &mdash; Hold inside Harbor</span>`;
-          } else {
-            promptEl.innerHTML = `<kbd>B</kbd> Open Harbor Shipyard`;
-          }
+        if (gameState.state.mode === 'main' && inZone && !gameState.state.shipyardOpen && gameState.isInCombat(elapsedTime)) {
+          const rem = Math.ceil(gameState.getCombatLockRemaining(elapsedTime));
+          promptEl.innerHTML = `<span class="dock-lock">Combat Lock (${rem}s) &mdash; Hold inside Harbor</span>`;
           promptEl.hidden = false;
         } else {
           promptEl.hidden = true;

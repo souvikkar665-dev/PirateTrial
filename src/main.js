@@ -17,48 +17,46 @@ import { detectGPUAndProfile } from './gpuProfile.js';
 import { createCollisionManager } from './collision.js';
 import { updateHullMaskSlot } from './hullMask.js';
 import { createSpyglass } from './spyglass.js';
+import { createSeaChart, applyPlayerHullSilhouette } from './seaChart.js';
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
-// Matches upgraded 174px medallion SVG geometry (r=74 outer, r=59.5 inner)
-const HP_ARC_CIRCUMFERENCE = 464.96; // 2 * PI * 74
-const HP_ARC_SWEEP = 348.72; // 270 deg
-const FURY_ARC_CIRCUMFERENCE = 373.85; // 2 * PI * 59.5
-const FURY_ARC_SWEEP = 280.39; // 270 deg
-const RELOAD_ARC_LENGTH = 126; // M 42 142 A 74 74 0 0 1 42 32
-const MAX_COMPASS_BLIPS = 14;
+const HULL_SVG_W = 236;
 
 const canvas = document.getElementById('scene-canvas');
 const loadingOverlay = document.getElementById('loading-overlay');
 const loadingLabel = document.getElementById('loading-label');
 const errorBanner = document.getElementById('error-banner');
 
-// Bottom-center 3D-beveled medallion & astrolabe compass
-const hpArcRing = document.getElementById('hp-arc-ring');
-const furyArcRing = document.getElementById('fury-arc-ring');
-const astrolabeDial = document.getElementById('astrolabe-dial');
-const harborNeedleGroup = document.getElementById('harbor-needle-group');
-const compassEnemyBlips = document.getElementById('compass-enemy-blips');
-const medallionHpReadout = document.getElementById('medallion-hp-readout');
-const shipNameLabel = document.getElementById('ship-name-label');
+// Zone A: Top-leftmost compact toggleable telemetry & Ocean Lab
+const telemetryToggle = document.getElementById('telemetry-toggle');
+const telemetryBody = document.getElementById('telemetry-body');
+const perfFpsInline = document.getElementById('perf-fps-inline');
+const oceanLabToggle = document.getElementById('ocean-lab-toggle');
+const oceanLabPanel = document.getElementById('ocean-lab-panel');
 const goldCount = document.getElementById('gold-count');
 const killsCount = document.getElementById('kills-count');
-const zoneBadge = document.getElementById('zone-badge');
 
-// Bottom-right carved mahogany & brass helm + broadside reload arcs + ammo toggle
-const portReloadArc = document.getElementById('port-reload-arc');
-const starboardReloadArc = document.getElementById('starboard-reload-arc');
+// Zone D: Bottom-left frameless player-only hull silhouette HP drain gauge
+const hullFillRect = document.getElementById('hull-fill-rect');
+const hullSeamLine = document.getElementById('hull-seam-line');
+const playerHpText = document.getElementById('player-hp-text');
+const shipNameLabel = document.getElementById('ship-name-label');
+
+// Zone E & Side-by-Side Action Banks
 const helmWheelHit = document.getElementById('helm-wheel-hit');
-const helmWheelSvg = document.getElementById('helm-wheel-svg');
-const ammoEmblemBtn = document.getElementById('ammo-emblem-btn');
-const ammoSubLabel = document.getElementById('ammo-sub-label');
-const camLabel = document.getElementById('cam-label');
+const helmWheelImg = document.getElementById('helm-wheel-img');
+const actionBtnPort = document.getElementById('action-btn-port');
+const actionBtnVolley = document.getElementById('action-btn-volley');
+const actionBtnBow = document.getElementById('action-btn-bow');
+const actionBtnLock = document.getElementById('action-btn-lock');
+const actionBtnStbd = document.getElementById('action-btn-stbd');
+const actionBtnIron = document.getElementById('action-btn-iron');
+const actionBtnHeated = document.getElementById('action-btn-heated');
+const actionBtnSpyglass = document.getElementById('action-btn-spyglass');
+const cdPort = document.getElementById('cd-port');
+const cdStbd = document.getElementById('cd-stbd');
+const cdBow = document.getElementById('cd-bow');
 
-// Tutorial, toast & hit marker
-const tutorialCard = document.getElementById('tutorial-card');
-const skipTutorialBtn = document.getElementById('skip-tutorial-btn');
-const tutStepSail = document.getElementById('tut-step-sail');
-const tutStepFire = document.getElementById('tut-step-fire');
-const tutStepDock = document.getElementById('tut-step-dock');
+// Toasts & hit marker
 const toastBanner = document.getElementById('toast-banner');
 const hitMarker = document.getElementById('hit-marker');
 
@@ -72,20 +70,14 @@ function setLoadingLabel(text) {
   if (loadingLabel) loadingLabel.textContent = text;
 }
 
-// Pre-allocate pooled SVG circles for enemy blips (zero per-frame DOM creation / GC)
-const enemyBlipPool = [];
-if (compassEnemyBlips) {
-  for (let i = 0; i < MAX_COMPASS_BLIPS; i++) {
-    const circle = document.createElementNS(SVG_NS, 'circle');
-    circle.setAttribute('r', '2.8');
-    circle.setAttribute('cx', '87');
-    circle.setAttribute('cy', '87');
-    circle.setAttribute('fill', '#ff473a');
-    circle.style.display = 'none';
-    compassEnemyBlips.appendChild(circle);
-    enemyBlipPool.push(circle);
-  }
-}
+// Guard every external HUD PNG load with clean non-crashing fallbacks
+document.querySelectorAll('img[src^="./ui/"]').forEach((img) => {
+  img.addEventListener('error', () => {
+    console.warn('[hud] Missing UI asset:', img.getAttribute('src'));
+    img.dataset.missing = '1';
+    img.style.opacity = '0.18';
+  }, { once: true });
+});
 
 let _bgmAudio = null;
 function startBackgroundMusic() {
@@ -204,86 +196,48 @@ async function init() {
   const postProcessing = createPostProcessing(renderer, scene, camera);
   const spyglass = createSpyglass(camera, controls, postProcessing, gameState);
 
-  // Compact FPS / Frame-Time + GPU Detection + Auto / High / Optimized Profile widget
-  let perfFpsEl = null;
-  let perfGpuEl = null;
-  let perfProfileEl = null;
+  // Zone A: Bind top-leftmost toggleable Telemetry & Ocean Lab controls (zero backdrop-filter)
+  const perfFpsEl = document.getElementById('perf-fps-readout');
+  const perfGpuEl = document.getElementById('perf-gpu-label');
+  const perfProfileEl = document.getElementById('perf-profile-badge');
   const syncQualityUI = () => {
     const info = gpuProfile.getGPUInfo();
     const mode = gpuProfile.getMode();
     const active = gpuProfile.getActiveProfile().toUpperCase();
     const autoNote = gpuProfile.getAutoDowngraded() ? ' (AUTO)' : '';
-    if (perfGpuEl) perfGpuEl.textContent = info.name;
+    if (perfGpuEl) {
+      perfGpuEl.textContent = info.name;
+      perfGpuEl.title = `${info.name} (${info.source})`;
+    }
     if (perfProfileEl) {
       perfProfileEl.textContent = `${active}${autoNote}`;
       perfProfileEl.classList.toggle('is-opt', active === 'OPTIMIZED');
     }
-    document.querySelectorAll('#perf-hud-wrap .ph-btn').forEach((b) => {
+    document.querySelectorAll('#telemetry-body .ph-btn').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.mode === mode);
     });
   };
-  (function mountPerfAndQualityUI() {
-    const style = document.createElement('style');
-    style.textContent = `
-      #perf-hud-wrap {
-        position: fixed; top: 44px; right: 16px; z-index: 44; width: 196px;
-        padding: 7px 9px; border-radius: 5px; font-family: 'Inter', system-ui, sans-serif;
-        background: rgba(10, 14, 20, 0.84); border: 1px solid rgba(157, 123, 52, 0.72);
-        color: #e8d8b8; backdrop-filter: blur(6px); font-size: 10px; line-height: 1.3;
-        box-shadow: 0 6px 18px rgba(0,0,0,0.55); pointer-events: auto;
-      }
-      .ph-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 3px; }
-      #perf-fps-readout { font-weight: 700; color: #ffe599; font-variant-numeric: tabular-nums; font-size: 11px; }
-      #perf-profile-badge {
-        font-size: 8.5px; font-weight: 800; letter-spacing: 0.06em; padding: 1px 5px;
-        border-radius: 3px; background: rgba(68, 128, 86, 0.36); color: #b8f2c8; border: 1px solid rgba(120, 210, 145, 0.45);
-      }
-      #perf-profile-badge.is-opt {
-        background: rgba(164, 124, 42, 0.36); color: #ffe399; border-color: rgba(230, 190, 92, 0.55);
-      }
-      #perf-gpu-label {
-        font-size: 9px; color: #b9c5d4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-        margin-bottom: 5px;
-      }
-      .ph-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
-      .ph-btn {
-        background: rgba(26, 22, 16, 0.9); color: #cbb992; border: 1px solid rgba(125, 98, 41, 0.7);
-        border-radius: 3px; padding: 2px 0; font-size: 9px; font-weight: 700; cursor: pointer;
-      }
-      .ph-btn.is-active { background: #8f6b20; color: #fff2c2; border-color: #f0d072; }
-    `;
-    document.head.appendChild(style);
-
-    const wrap = document.createElement('div');
-    wrap.id = 'perf-hud-wrap';
-    wrap.innerHTML = `
-      <div class="ph-top">
-        <span id="perf-fps-readout">-- FPS · -- ms</span>
-        <span id="perf-profile-badge">HIGH</span>
-      </div>
-      <div id="perf-gpu-label" title="">Detecting GPU…</div>
-      <div class="ph-modes">
-        <button class="ph-btn" data-mode="auto" type="button" tabindex="-1">Auto</button>
-        <button class="ph-btn" data-mode="high" type="button" tabindex="-1">High</button>
-        <button class="ph-btn" data-mode="optimized" type="button" tabindex="-1">Optimized</button>
-      </div>
-    `;
-    document.body.appendChild(wrap);
-
-    perfFpsEl = wrap.querySelector('#perf-fps-readout');
-    perfGpuEl = wrap.querySelector('#perf-gpu-label');
-    perfProfileEl = wrap.querySelector('#perf-profile-badge');
-    perfGpuEl.title = `${gpuProfile.getGPUInfo().name} (${gpuProfile.getGPUInfo().source})`;
-
-    wrap.querySelectorAll('.ph-btn').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        blurActiveElement();
-        gpuProfile.setMode(btn.dataset.mode);
-      });
+  document.querySelectorAll('#telemetry-body .ph-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      gpuProfile.setMode(btn.dataset.mode);
     });
-    syncQualityUI();
-  })();
+  });
+  if (telemetryToggle && telemetryBody) {
+    telemetryToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      const willOpen = telemetryBody.hidden;
+      telemetryBody.hidden = !willOpen;
+      telemetryToggle.classList.toggle('is-open', willOpen);
+      if (willOpen && oceanLabPanel) {
+        oceanLabPanel.hidden = true;
+        oceanLabToggle?.classList.remove('is-open');
+      }
+    });
+  }
+  syncQualityUI();
 
   gpuProfile.onProfileChange(async () => {
     const opt = gpuProfile.isOptimized();
@@ -299,48 +253,17 @@ async function init() {
     }
   });
 
-  // Compact collapsible Ocean Lab tuning panel (wind, wave height, choppiness, roughness, foam, exposure, haze, 256/128 FFT)
-  (function mountOceanTuningUI() {
-    const style = document.createElement('style');
-    style.textContent = `
-      #ocean-lab-wrap { position: fixed; top: 14px; right: 16px; z-index: 45; font-family: var(--font-serif, 'Cinzel', serif); }
-      #ocean-lab-toggle {
-        background: rgba(14, 18, 24, 0.86); color: #e8cfa0; border: 1.5px solid #9d7b34;
-        padding: 5px 11px; border-radius: 4px; font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
-        cursor: pointer; backdrop-filter: blur(6px);
-      }
-      #ocean-lab-panel {
-        margin-top: 6px; width: 224px; padding: 10px 12px; border-radius: 5px;
-        background: rgba(10, 14, 20, 0.90); border: 1.5px solid #9d7b34; color: #e8d8b8;
-        box-shadow: 0 10px 28px rgba(0,0,0,0.75); backdrop-filter: blur(8px); font-size: 10px;
-      }
-      #ocean-lab-panel[hidden] { display: none; }
-      .ol-row { display: grid; grid-template-columns: 78px 1fr 34px; align-items: center; gap: 6px; margin-bottom: 6px; }
-      .ol-row input[type=range] { width: 100%; accent-color: #d4af37; cursor: pointer; }
-      .ol-val { text-align: right; color: #f3d78a; font-variant-numeric: tabular-nums; }
-      .ol-fft-row { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(212,175,55,0.28); }
-      .ol-qbtn {
-        background: rgba(34,26,16,0.9); color: #d8c290; border: 1px solid #7d6229; border-radius: 3px;
-        padding: 3px 8px; font-size: 9px; font-weight: 700; cursor: pointer;
-      }
-      .ol-qbtn.is-active { background: #8f6b20; color: #fff2c2; border-color: #f0d072; }
-    `;
-    document.head.appendChild(style);
-
-    const wrap = document.createElement('div');
-    wrap.id = 'ocean-lab-wrap';
-    wrap.innerHTML = `
-      <button id="ocean-lab-toggle" type="button" tabindex="-1">OCEAN LAB</button>
-      <div id="ocean-lab-panel" hidden></div>
-    `;
-    document.body.appendChild(wrap);
-
-    const toggle = wrap.querySelector('#ocean-lab-toggle');
-    const panel = wrap.querySelector('#ocean-lab-panel');
-    toggle.addEventListener('click', (e) => {
+  if (oceanLabToggle && oceanLabPanel) {
+    oceanLabToggle.addEventListener('click', (e) => {
       e.stopPropagation();
       blurActiveElement();
-      panel.hidden = !panel.hidden;
+      const willOpen = oceanLabPanel.hidden;
+      oceanLabPanel.hidden = !willOpen;
+      oceanLabToggle.classList.toggle('is-open', willOpen);
+      if (willOpen && telemetryBody) {
+        telemetryBody.hidden = true;
+        telemetryToggle?.classList.remove('is-open');
+      }
     });
 
     const p = ocean.getParams();
@@ -365,12 +288,12 @@ async function init() {
         if (s.key === 'exposure') postProcessing.setExposure(num);
         else ocean.setParams({ [s.key]: num });
       });
-      panel.appendChild(row);
+      oceanLabPanel.appendChild(row);
     }
 
     const qRow = document.createElement('div');
     qRow.className = 'ol-fft-row';
-    qRow.innerHTML = `<span>FFT Size</span><div><button class="ol-qbtn is-active" data-n="256" type="button" tabindex="-1">256 High</button> <button class="ol-qbtn" data-n="128" type="button" tabindex="-1">128 Low</button></div>`;
+    qRow.innerHTML = `<span>FFT Size</span><div><button class="ol-qbtn is-active" data-n="256" type="button" tabindex="-1">256</button> <button class="ol-qbtn" data-n="128" type="button" tabindex="-1">128</button></div>`;
     qRow.querySelectorAll('.ol-qbtn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         blurActiveElement();
@@ -379,10 +302,10 @@ async function init() {
         await ocean.setFFTResolution(sz, renderer);
       });
     });
-    panel.appendChild(qRow);
-  })();
+    oceanLabPanel.appendChild(qRow);
+  }
 
-  // Interactive click/drag steering on the bottom-right Carved Mahogany & Brass Ship's Helm
+  // Interactive click/drag rudder steering on bottom-center dark oak & brass steering wheel PNG
   let wheelDragging = false;
   let wheelDragPointerId = null;
   let wheelDragStartX = 0;
@@ -393,7 +316,7 @@ async function init() {
   };
   if (helmWheelHit) {
     helmWheelHit.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('#ammo-emblem-btn') || gameState.state.shipyardOpen) return;
+      if (gameState.state.shipyardOpen) return;
       wheelDragging = true;
       wheelDragPointerId = e.pointerId;
       wheelDragStartX = e.clientX;
@@ -413,15 +336,29 @@ async function init() {
   }
   window.addEventListener('blur', stopWheelDrag);
 
-  // Clickable central Ammo Emblem toggling Iron Shot vs Heated Ember Shot (synced with H)
-  if (ammoEmblemBtn) {
-    ammoEmblemBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      blurActiveElement();
-      if (gameState.state.shipyardOpen) return;
+  // Side-by-side action bank click bindings + KeyI (Iron Shot) selector
+  const selectAmmo = (targetAmmo) => {
+    if (gameState.state.shipyardOpen) return;
+    if (getCannonHUDState().ammo !== targetAmmo) {
       cannons.toggleAmmo();
-    });
-  }
+    }
+  };
+  actionBtnPort?.addEventListener('click', (e) => { e.stopPropagation(); blurActiveElement(); if (!gameState.state.shipyardOpen) cannons.firePort(); });
+  actionBtnVolley?.addEventListener('click', (e) => { e.stopPropagation(); blurActiveElement(); if (!gameState.state.shipyardOpen) cannons.fireDoubleBroadside(); });
+  actionBtnBow?.addEventListener('click', (e) => { e.stopPropagation(); blurActiveElement(); if (!gameState.state.shipyardOpen) cannons.fireBow(); });
+  actionBtnStbd?.addEventListener('click', (e) => { e.stopPropagation(); blurActiveElement(); if (!gameState.state.shipyardOpen) cannons.fireStarboard(); });
+  actionBtnIron?.addEventListener('click', (e) => { e.stopPropagation(); blurActiveElement(); selectAmmo('iron'); });
+  actionBtnHeated?.addEventListener('click', (e) => { e.stopPropagation(); blurActiveElement(); selectAmmo('heated'); });
+  actionBtnSpyglass?.addEventListener('click', (e) => { e.stopPropagation(); blurActiveElement(); spyglass.toggle(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyI' || e.repeat) return;
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+    selectAmmo('iron');
+  });
+
+  // Apply initial player-only ship hull silhouette
+  applyPlayerHullSilhouette(gameState.state.currentShipDef.id);
 
   // 2. Archipelago Islands, Harbor Pier, Foliage & Interactive Sea Props
   setLoadingLabel('RAISING HARBOR ISLANDS...');
@@ -434,6 +371,7 @@ async function init() {
   ship.setCollisionResolver(null);
   ocean.setObstacles(world.getOceanObstacles());
   ocean.setHarborLamps(world.getHarborLampPositions());
+  const seaChart = createSeaChart(world.landGrid, HARBOR_DOCK_POS);
 
   // Solid capsule-vs-land + capsule-vs-capsule collision manager with brief camera shake,
   // sound, splash, splinters, and 1.5 s per-pair damage cooldown.
@@ -556,9 +494,23 @@ async function init() {
   // 5. Dual-Layer AAA Enemy Boss Bar (delayed ghost drain) + 3D-Projected Reticles
   const targeting = createTargeting(enemiesProxy, gameState, () => ship.position);
 
-  // Keep cannons synced whenever player swaps ships at the Harbor Dock
+  actionBtnLock?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    blurActiveElement();
+    if (gameState.state.shipyardOpen) return;
+    const t = enemiesProxy.toggleTargetLock(ship.position);
+    if (t) {
+      const dist = Math.round(Math.hypot(t.pivot.position.x - ship.position.x, t.pivot.position.z - ship.position.z));
+      gameState.showToast(`Locked: ${t.def.name} (${dist}m)`, 'gold', 2.2);
+    } else {
+      gameState.showToast('Target Unlocked', 'info', 1.6);
+    }
+  });
+
+  // Keep cannons & player hull silhouette synced whenever player swaps ships
   ship.setOnSwapCallback((updatedShip, muzzleData) => {
     cannons.rebindShipCannons(updatedShip, muzzleData);
+    applyPlayerHullSilhouette(updatedShip.shipDef?.id || gameState.state.currentShipDef.id);
   });
 
   // Connect player cannonball hits + live target-lock reference -> powder barrels, enemy ships, rocks & trees
@@ -608,16 +560,10 @@ async function init() {
 
     await ship.swapToShip(schooner);
     gameState.setActiveShip(schooner, true);
-    if (tutorialCard) tutorialCard.hidden = true;
+    applyPlayerHullSilhouette(schooner.id);
   });
 
-  // Skip Tutorial button & unified Tab action (via src/input.js)
-  if (skipTutorialBtn) {
-    skipTutorialBtn.addEventListener('click', () => {
-      blurActiveElement();
-      gameState.enterMainWorld('skip');
-    });
-  }
+  // Unified Tab action remains functional silently (zero on-screen Tab prompt)
   onAction('skipTutorial', () => {
     if (gameState.state.mode === 'tutorial') {
       gameState.enterMainWorld('skip');
@@ -654,27 +600,28 @@ async function init() {
   };
   window.addEventListener('resize', onResize);
 
-  // Cache last written HUD text & SVG attribute strings to eliminate redundant DOM mutations per frame
+  // Cache last written HUD text & transform strings to eliminate redundant DOM mutations per frame
   const hudCache = {
-    hpReadout: '',
-    hpDash: '',
-    hpLow: null,
-    furyDash: '',
-    dialTransform: '',
-    harborTransform: '',
-    portDash: '',
-    stbdDash: '',
+    hpText: '',
+    hullW: '',
+    hullSeamX: '',
+    hullSeamOp: '',
     wheelTransform: '',
     shipName: '',
     gold: '',
     kills: '',
-    zone: '',
-    ammo: '',
-    cam: '',
+    portCd: '',
+    stbdCd: '',
+    bowCd: '',
+    portCool: null,
+    stbdCool: null,
+    bowCool: null,
+    isHeated: null,
+    isLocked: null,
+    isSpyglass: null,
     toastText: '',
     toastClass: '',
     toastHidden: true,
-    blips: Array.from({ length: MAX_COMPASS_BLIPS }, () => ({ vis: false, cx: '', cy: '', r: '', fill: '', stroke: '' })),
   };
   const _shipDelta = new THREE.Vector3();
 
@@ -689,9 +636,10 @@ async function init() {
     lastTime = now;
     elapsedTime += delta;
 
-    if (gpuProfile.recordFrame(rawDeltaMs, firstFrameRendered) && perfFpsEl) {
+    if (gpuProfile.recordFrame(rawDeltaMs, firstFrameRendered)) {
       const st = gpuProfile.getStats();
-      perfFpsEl.textContent = `${st.fps} FPS · ${st.frameMs.toFixed(1)} ms`;
+      if (perfFpsEl) perfFpsEl.textContent = `${st.fps} FPS · ${st.frameMs.toFixed(1)} ms`;
+      if (perfFpsInline) perfFpsInline.textContent = `${st.fps} FPS`;
     }
 
     gameState.update(delta);
@@ -791,102 +739,32 @@ async function init() {
       }
     );
 
-    // ── Sync 3D-Shaded Bottom Medallion, Astrolabe Compass & Carved Oak Helm ──
+    // ── Sync Zone D (Player Hull Silhouette), Zone C (Throttled Sea Chart), Helm & Action Banks ──
     const shipPos = motion.position;
-    const shipBearing = Math.atan2(motion.forward.x, -motion.forward.z);
+    const shipBearing = Math.atan2(motion.forward.x, motion.forward.z);
+    seaChart.update(delta, shipPos, shipBearing, enemies ? enemies.enemies : [], enemiesProxy.getLockedEnemy());
 
     const hpFrac = Math.max(0, Math.min(1, gameState.state.hp / Math.max(1, gameState.state.maxHp)));
-    if (hpArcRing) {
-      const hpOffsetStr = (HP_ARC_CIRCUMFERENCE - HP_ARC_SWEEP * hpFrac).toFixed(2);
-      if (hudCache.hpDash !== hpOffsetStr) {
-        hudCache.hpDash = hpOffsetStr;
-        hpArcRing.style.strokeDashoffset = hpOffsetStr;
+    if (hullFillRect) {
+      const wStr = (HULL_SVG_W * hpFrac).toFixed(1);
+      if (hudCache.hullW !== wStr) {
+        hudCache.hullW = wStr;
+        hullFillRect.setAttribute('width', wStr);
       }
-      const isLow = hpFrac < 0.35;
-      if (hudCache.hpLow !== isLow) {
-        hudCache.hpLow = isLow;
-        hpArcRing.classList.toggle('is-low', isLow);
-      }
-    }
-
-    const furyFrac = Math.max(0, Math.min(1, (gameState.state.stormFury || 0) / 100));
-    if (furyArcRing) {
-      const furyOffsetStr = (FURY_ARC_CIRCUMFERENCE - FURY_ARC_SWEEP * furyFrac).toFixed(2);
-      if (hudCache.furyDash !== furyOffsetStr) {
-        hudCache.furyDash = furyOffsetStr;
-        furyArcRing.style.strokeDashoffset = furyOffsetStr;
+      const opStr = hpFrac < 0.995 && hpFrac > 0.01 ? '0.9' : '0';
+      if (hullSeamLine && (hudCache.hullSeamX !== wStr || hudCache.hullSeamOp !== opStr)) {
+        hudCache.hullSeamX = wStr;
+        hudCache.hullSeamOp = opStr;
+        hullSeamLine.setAttribute('x1', wStr);
+        hullSeamLine.setAttribute('x2', wStr);
+        hullSeamLine.setAttribute('opacity', opStr);
       }
     }
-
-    if (astrolabeDial) {
-      const dialStr = `rotate(${((-shipBearing * 180) / Math.PI).toFixed(1)} 87 87)`;
-      if (hudCache.dialTransform !== dialStr) {
-        hudCache.dialTransform = dialStr;
-        astrolabeDial.setAttribute('transform', dialStr);
-      }
-    }
-
-    if (harborNeedleGroup) {
-      const hDx = HARBOR_DOCK_POS.x - shipPos.x;
-      const hDz = HARBOR_DOCK_POS.z - shipPos.z;
-      const harborBearing = Math.atan2(hDx, -hDz);
-      const hStr = `rotate(${(((harborBearing - shipBearing) * 180) / Math.PI).toFixed(1)} 87 87)`;
-      if (hudCache.harborTransform !== hStr) {
-        hudCache.harborTransform = hStr;
-        harborNeedleGroup.setAttribute('transform', hStr);
-      }
-    }
-
-    if (enemyBlipPool.length > 0) {
-      const blips = enemiesProxy.getRadarBlips();
-      const count = Math.min(enemyBlipPool.length, blips.length);
-      for (let i = 0; i < enemyBlipPool.length; i++) {
-        const el = enemyBlipPool[i];
-        const bc = hudCache.blips[i];
-        if (i >= count) {
-          if (bc.vis) {
-            bc.vis = false;
-            el.style.display = 'none';
-          }
-          continue;
-        }
-        const b = blips[i];
-        const dx = b.x - shipPos.x;
-        const dz = b.z - shipPos.z;
-        const dist = Math.hypot(dx, dz);
-        const rel = Math.atan2(dx, -dz) - shipBearing;
-        const rad = Math.min(41, (dist / 520) * 41);
-        const cxStr = (87 + Math.sin(rel) * rad).toFixed(1);
-        const cyStr = (87 - Math.cos(rel) * rad).toFixed(1);
-        const rStr = b.isBoss ? '4.2' : b.isLocked ? '3.7' : '2.8';
-        const fStr = b.isBoss ? '#ff2919' : '#ff5645';
-        const sKey = b.isLocked ? '#ffe28a|1.5' : b.isBoss ? '#d4af37|1.2' : '';
-
-        if (!bc.vis) { bc.vis = true; el.style.display = ''; }
-        if (bc.cx !== cxStr) { bc.cx = cxStr; el.setAttribute('cx', cxStr); }
-        if (bc.cy !== cyStr) { bc.cy = cyStr; el.setAttribute('cy', cyStr); }
-        if (bc.r !== rStr) { bc.r = rStr; el.setAttribute('r', rStr); }
-        if (bc.fill !== fStr) { bc.fill = fStr; el.setAttribute('fill', fStr); }
-        if (bc.stroke !== sKey) {
-          bc.stroke = sKey;
-          if (b.isLocked) {
-            el.setAttribute('stroke', '#ffe28a');
-            el.setAttribute('stroke-width', '1.5');
-          } else if (b.isBoss) {
-            el.setAttribute('stroke', '#d4af37');
-            el.setAttribute('stroke-width', '1.2');
-          } else {
-            el.removeAttribute('stroke');
-          }
-        }
-      }
-    }
-
-    if (medallionHpReadout) {
-      const hpStr = `${Math.round(gameState.state.hp)}/${gameState.state.maxHp}`;
-      if (hudCache.hpReadout !== hpStr) {
-        hudCache.hpReadout = hpStr;
-        medallionHpReadout.textContent = hpStr;
+    if (playerHpText) {
+      const hpStr = `${Math.round(gameState.state.hp)} / ${gameState.state.maxHp}`;
+      if (hudCache.hpText !== hpStr) {
+        hudCache.hpText = hpStr;
+        playerHpText.textContent = hpStr;
       }
     }
     if (shipNameLabel) {
@@ -910,61 +788,53 @@ async function init() {
         killsCount.textContent = killsStr;
       }
     }
-    if (zoneBadge) {
-      const zStr = gameState.state.inSafeZone ? 'SAFE HARBOR' : 'OPEN SEA';
-      if (hudCache.zone !== zStr) {
-        hudCache.zone = zStr;
-        zoneBadge.textContent = zStr;
-        zoneBadge.classList.toggle('is-safe', gameState.state.inSafeZone);
-      }
-    }
 
-    if (helmWheelSvg) {
+    if (helmWheelImg) {
       const wheelStr = `rotate(${(-ship.getRudderAngle() * 135).toFixed(1)}deg)`;
       if (hudCache.wheelTransform !== wheelStr) {
         hudCache.wheelTransform = wheelStr;
-        helmWheelSvg.style.transform = wheelStr;
+        helmWheelImg.style.transform = wheelStr;
       }
     }
 
     const hud = getCannonHUDState();
-    if (portReloadArc) {
-      const pStr = (RELOAD_ARC_LENGTH * (1 - hud.portFraction)).toFixed(2);
-      if (hudCache.portDash !== pStr) {
-        hudCache.portDash = pStr;
-        portReloadArc.style.strokeDashoffset = pStr;
-      }
+    const pRemain = Math.max(0, 1 - hud.portFraction);
+    const sRemain = Math.max(0, 1 - hud.starboardFraction);
+    const bRemain = Math.max(0, 1 - (hud.bowFraction ?? 1));
+    if (cdPort) {
+      const pT = `scaleX(${pRemain.toFixed(3)})`;
+      if (hudCache.portCd !== pT) { hudCache.portCd = pT; cdPort.style.transform = pT; }
     }
-    if (starboardReloadArc) {
-      const sStr = (RELOAD_ARC_LENGTH * (1 - hud.starboardFraction)).toFixed(2);
-      if (hudCache.stbdDash !== sStr) {
-        hudCache.stbdDash = sStr;
-        starboardReloadArc.style.strokeDashoffset = sStr;
-      }
+    if (cdStbd) {
+      const sT = `scaleX(${sRemain.toFixed(3)})`;
+      if (hudCache.stbdCd !== sT) { hudCache.stbdCd = sT; cdStbd.style.transform = sT; }
     }
-    if (ammoEmblemBtn && ammoSubLabel) {
-      const isHeated = hud.ammo === 'heated';
-      const ammoStr = isHeated ? 'HEATED EMBER' : 'IRON SHOT';
-      if (hudCache.ammo !== ammoStr) {
-        hudCache.ammo = ammoStr;
-        ammoSubLabel.textContent = ammoStr;
-        ammoSubLabel.classList.toggle('is-heated', isHeated);
-        ammoEmblemBtn.classList.toggle('is-heated', isHeated);
-      }
+    if (cdBow) {
+      const bT = `scaleX(${bRemain.toFixed(3)})`;
+      if (hudCache.bowCd !== bT) { hudCache.bowCd = bT; cdBow.style.transform = bT; }
     }
-    if (camLabel) {
-      const camStr = hud.actionCamEnabled ? 'ACTION CAM ON' : 'FREE CAM';
-      if (hudCache.cam !== camStr) {
-        hudCache.cam = camStr;
-        camLabel.textContent = camStr;
-        camLabel.classList.toggle('is-off', !hud.actionCamEnabled);
-      }
-    }
+    const pCool = pRemain > 0.02;
+    const sCool = sRemain > 0.02;
+    const bCool = bRemain > 0.02;
+    if (actionBtnPort && hudCache.portCool !== pCool) { hudCache.portCool = pCool; actionBtnPort.classList.toggle('is-cooling', pCool); }
+    if (actionBtnStbd && hudCache.stbdCool !== sCool) { hudCache.stbdCool = sCool; actionBtnStbd.classList.toggle('is-cooling', sCool); }
+    if (actionBtnBow && hudCache.bowCool !== bCool) { hudCache.bowCool = bCool; actionBtnBow.classList.toggle('is-cooling', bCool); }
 
-    if (tutorialCard && gameState.state.mode === 'tutorial') {
-      if (tutStepSail) tutStepSail.classList.toggle('is-done', gameState.state.tutorial.stepSailDone);
-      if (tutStepFire) tutStepFire.classList.toggle('is-done', gameState.state.tutorial.stepFireDone);
-      if (tutStepDock) tutStepDock.classList.toggle('is-done', gameState.state.tutorial.stepDockDone);
+    const isHeated = hud.ammo === 'heated';
+    if (hudCache.isHeated !== isHeated) {
+      hudCache.isHeated = isHeated;
+      actionBtnIron?.classList.toggle('is-active', !isHeated);
+      actionBtnHeated?.classList.toggle('is-active', isHeated);
+    }
+    const isLocked = !!enemiesProxy.getLockedEnemy();
+    if (hudCache.isLocked !== isLocked) {
+      hudCache.isLocked = isLocked;
+      actionBtnLock?.classList.toggle('is-active', isLocked);
+    }
+    const isSpy = spyglass.isActive();
+    if (hudCache.isSpyglass !== isSpy) {
+      hudCache.isSpyglass = isSpy;
+      actionBtnSpyglass?.classList.toggle('is-active', isSpy);
     }
 
     if (toastBanner) {
