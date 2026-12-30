@@ -31,6 +31,7 @@
     <div class="telemetry-toggle-bar">
       <button id="telemetry-toggle" class="tl-btn" type="button" tabindex="-1">Telemetry</button>
       <button id="ocean-lab-toggle" class="tl-btn" type="button" tabindex="-1">Ocean Lab</button>
+      <button id="guide-toggle" class="tl-btn" type="button" tabindex="-1">Guide</button>
       <span id="perf-fps-inline" class="tl-fps-chip">-- FPS</span>
     </div>
 
@@ -145,6 +146,53 @@
   <!-- Combat-lock notice only (zero B/Dock prompt) & Diegetic Toasts -->
   <div id="dock-prompt" hidden></div>
   <div id="toast-banner" hidden></div>
+
+  <!-- ═══ S++ DARK-MYTHIC TUTORIAL & KEYBIND LEDGER (zero blur / zero overlap) ═══ -->
+  <aside id="tutorial-guide-panel" class="tutorial-guide-panel" aria-label="Ship Orders and Keybind Guide">
+    <img class="guide-ink-wash" src="./ui/ink-wash.png" alt="" aria-hidden="true" draggable="false" />
+    <div class="guide-card-shell">
+      <img class="guide-parchment-tex" src="./ui/parchment-grain.png" alt="" aria-hidden="true" draggable="false" />
+      <div class="guide-inner">
+        <div class="guide-head">
+          <div class="guide-title-wrap">
+            <span class="guide-kicker">CAPTAIN&rsquo;S ORDERS</span>
+            <h3 id="guide-heading">Storm Trial &amp; Helm Guide</h3>
+          </div>
+          <button id="guide-dismiss-btn" class="guide-close-btn" type="button" tabindex="-1" aria-label="Skip or close guide">
+            <kbd>TAB</kbd> <span id="guide-close-label">Skip</span>
+          </button>
+        </div>
+
+        <div id="guide-flow-note" class="guide-flow-note">
+          Complete the 3 trial orders below, or press <kbd>TAB</kbd> to skip straight to Open World. Toggle anytime with <em>Guide</em>.
+        </div>
+
+        <ul id="guide-objectives" class="guide-objectives">
+          <li id="tut-step-sail"><span class="tut-check"></span>Sail &amp; steer with <kbd>W A S D</kbd> or drag the helm wheel</li>
+          <li id="tut-step-fire"><span class="tut-check"></span>Fire <kbd>K/Q</kbd>, <kbd>L/E</kbd>, or <kbd>SPACE</kbd> at powder barrels</li>
+          <li id="tut-step-dock"><span class="tut-check"></span>Moor inside the golden Harbor Dock ring</li>
+        </ul>
+
+        <div class="guide-divider"><span>Keybinds</span></div>
+
+        <dl class="guide-keys">
+          <div><dt><kbd>W A S D</kbd> / <kbd>&uarr;&darr;&larr;&rarr;</kbd></dt><dd>Sail, reverse &amp; steer rudder</dd></div>
+          <div><dt><kbd>K / Q</kbd></dt><dd>Port (left) broadside</dd></div>
+          <div><dt><kbd>L / E</kbd></dt><dd>Starboard (right) broadside</dd></div>
+          <div><dt><kbd>SPACE</kbd></dt><dd>Full double broadside volley</dd></div>
+          <div><dt><kbd>J / F</kbd></dt><dd>Bow chaser cannons</dd></div>
+          <div><dt><kbd>I</kbd></dt><dd>Normal / Iron Shot</dd></div>
+          <div><dt><kbd>H</kbd></dt><dd>Heated Ember &harr; Iron toggle</dd></div>
+          <div><dt><kbd>T / X</kbd></dt><dd>Lock / cycle target &middot; Clear (<kbd>Esc</kbd>)</dd></div>
+          <div><dt><kbd>V</kbd></dt><dd>Spyglass (drag 360&deg;, scroll zoom)</dd></div>
+          <div><dt><kbd>C</kbd></dt><dd>Action Cam / Free Cam toggle</dd></div>
+          <div><dt><kbd>Drag</kbd> / <kbd>Scroll</kbd> / <kbd>+ -</kbd></dt><dd>Orbit camera &amp; zoom</dd></div>
+          <div><dt><kbd>B</kbd></dt><dd>Harbor Shipyard (in safe dock)</dd></div>
+          <div><dt><kbd>TAB</kbd></dt><dd>Skip / dismiss tutorial</dd></div>
+        </dl>
+      </div>
+    </div>
+  </aside>
 
   <!-- ═══ ZONE D: BOTTOM-LEFT FRAMELESS PLAYER-ONLY FULL-RIGGED SHIP SILHOUETTE GAUGE (Wave 3) ═══ -->
   <div id="player-hull-gauge" aria-label="Player Ship Hull Integrity">

@@ -32,6 +32,16 @@ const telemetryBody = document.getElementById('telemetry-body');
 const perfFpsInline = document.getElementById('perf-fps-inline');
 const oceanLabToggle = document.getElementById('ocean-lab-toggle');
 const oceanLabPanel = document.getElementById('ocean-lab-panel');
+const guideToggle = document.getElementById('guide-toggle');
+const guidePanel = document.getElementById('tutorial-guide-panel');
+const guideDismissBtn = document.getElementById('guide-dismiss-btn');
+const guideHeading = document.getElementById('guide-heading');
+const guideCloseLabel = document.getElementById('guide-close-label');
+const guideFlowNote = document.getElementById('guide-flow-note');
+const guideObjectives = document.getElementById('guide-objectives');
+const tutStepSail = document.getElementById('tut-step-sail');
+const tutStepFire = document.getElementById('tut-step-fire');
+const tutStepDock = document.getElementById('tut-step-dock');
 const goldCount = document.getElementById('gold-count');
 const killsCount = document.getElementById('kills-count');
 
@@ -236,8 +246,48 @@ async function init() {
         oceanLabPanel.hidden = true;
         oceanLabToggle?.classList.remove('is-open');
       }
+      if (willOpen && guidePanel && !guidePanel.hidden) {
+        guidePanel.hidden = true;
+        guideToggle?.classList.remove('is-open');
+      }
     });
   }
+  const syncGuideModeUI = () => {
+    const isTut = gameState.state.mode === 'tutorial';
+    if (guideHeading) guideHeading.textContent = isTut ? 'Storm Trial & Helm Guide' : 'Ship Orders & Keybind Ledger';
+    if (guideCloseLabel) guideCloseLabel.textContent = isTut ? 'Skip' : 'Close';
+    if (guideObjectives) guideObjectives.hidden = !isTut;
+    if (guideFlowNote) {
+      guideFlowNote.innerHTML = isTut
+        ? 'Complete the 3 trial orders below, or press <kbd>TAB</kbd> to skip straight to Open World. Toggle anytime with <em>Guide</em>.'
+        : 'Press <em>Guide</em> in the top-left bar to hide or re-open this keybind ledger anytime during battle.';
+    }
+  };
+  if (guideToggle && guidePanel) {
+    guideToggle.classList.toggle('is-open', !guidePanel.hidden);
+    guideToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      blurActiveElement();
+      const willOpen = guidePanel.hidden;
+      guidePanel.hidden = !willOpen;
+      guideToggle.classList.toggle('is-open', willOpen);
+      if (willOpen) {
+        if (telemetryBody) { telemetryBody.hidden = true; telemetryToggle?.classList.remove('is-open'); }
+        if (oceanLabPanel) { oceanLabPanel.hidden = true; oceanLabToggle?.classList.remove('is-open'); }
+      }
+    });
+  }
+  guideDismissBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    blurActiveElement();
+    if (gameState.state.mode === 'tutorial') {
+      gameState.enterMainWorld('skip');
+    } else if (guidePanel) {
+      guidePanel.hidden = true;
+      guideToggle?.classList.remove('is-open');
+    }
+  });
+  syncGuideModeUI();
   syncQualityUI();
 
   gpuProfile.onProfileChange(async () => {
@@ -264,6 +314,10 @@ async function init() {
       if (willOpen && telemetryBody) {
         telemetryBody.hidden = true;
         telemetryToggle?.classList.remove('is-open');
+      }
+      if (willOpen && guidePanel && !guidePanel.hidden) {
+        guidePanel.hidden = true;
+        guideToggle?.classList.remove('is-open');
       }
     });
 
@@ -562,6 +616,11 @@ async function init() {
     await ship.swapToShip(schooner);
     gameState.setActiveShip(schooner, true);
     applyPlayerHullSilhouette(schooner.id);
+    if (guidePanel) {
+      guidePanel.hidden = true;
+      guideToggle?.classList.remove('is-open');
+    }
+    syncGuideModeUI();
   });
 
   // Unified Tab action remains functional silently (zero on-screen Tab prompt)
@@ -842,6 +901,12 @@ async function init() {
     if (hudCache.isSpyglass !== isSpy) {
       hudCache.isSpyglass = isSpy;
       actionBtnSpyglass?.classList.toggle('is-active', isSpy);
+    }
+
+    if (gameState.state.mode === 'tutorial') {
+      tutStepSail?.classList.toggle('is-done', gameState.state.tutorial.stepSailDone);
+      tutStepFire?.classList.toggle('is-done', gameState.state.tutorial.stepFireDone);
+      tutStepDock?.classList.toggle('is-done', gameState.state.tutorial.stepDockDone);
     }
 
     if (toastBanner) {

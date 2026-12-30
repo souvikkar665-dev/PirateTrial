@@ -71,83 +71,152 @@ const smoothstepJS = (low, high, x) => {
   return t * t * (3 - 2 * t);
 };
 
-// ── Phase 5: Long Bright Churned Curved Wake Ribbons + Bow Wave & GPU Spray ──
-const WAKE_NODE_COUNT = 38;
-const WAKE_MAX_AGE = 6.2;
-const WAKE_EMIT_INTERVAL = 0.11;
-const WAKE_SPREAD_RATE = 1.65;
-const WAKE_MAX_OPACITY = 0.82;
+// ── Phase 5: S++ Kelvin V-Wake, Braided Eddies, Bow-Curl Collar & Directional GPU Spray ──
+const WAKE_NODE_COUNT = 36;
+const WAKE_COLS = 5;
+const WAKE_MAX_AGE = 6.6;
+const WAKE_EMIT_INTERVAL = 0.095;
+const WAKE_SPREAD_BASE = 1.15;
+const WAKE_MAX_OPACITY = 0.78;
 
 export function createShipWakeRibbon(scene, options = {}) {
+  const isPlayer = (options.name || '').includes('Player');
   let halfWidthBase = Math.max(2.6, (options.beam || 8) * 0.56);
-  let sternOffset = Math.max(4.0, (options.halfLength || 15) * 0.48);
+  let sternOffset = Math.max(4.0, (options.halfLength || 15) * 0.50);
+  let bowHalfLen = Math.max(8.0, (options.halfLength || 15) * 0.94);
   const maxAge = options.maxAge ?? WAKE_MAX_AGE;
 
-  const vertCount = WAKE_NODE_COUNT * 3;
+  // 5-column dynamic ribbon (0=outer port feathered to 0, 1=port Kelvin arm, 2=centerline, 3=stbd Kelvin arm, 4=outer stbd feathered to 0)
+  const vertCount = WAKE_NODE_COUNT * WAKE_COLS;
   const positions = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
   const alphas = new Float32Array(vertCount);
+  const ages = new Float32Array(vertCount);
   const indices = [];
 
   for (let i = 0; i < WAKE_NODE_COUNT - 1; i++) {
-    const r0 = i * 3;
-    const r1 = (i + 1) * 3;
-    indices.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1);
-    indices.push(r0 + 1, r1 + 1, r0 + 2, r0 + 2, r1 + 1, r1 + 2);
+    const r0 = i * WAKE_COLS;
+    const r1 = (i + 1) * WAKE_COLS;
+    for (let c = 0; c < WAKE_COLS - 1; c++) {
+      indices.push(r0 + c, r1 + c, r0 + c + 1, r0 + c + 1, r1 + c, r1 + c + 1);
+    }
   }
 
   const geo = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(positions, 3);
   const uvAttr = new THREE.BufferAttribute(uvs, 2);
   const alphaAttr = new THREE.BufferAttribute(alphas, 1);
+  const ageAttr = new THREE.BufferAttribute(ages, 1);
   posAttr.setUsage(THREE.DynamicDrawUsage);
   uvAttr.setUsage(THREE.DynamicDrawUsage);
   alphaAttr.setUsage(THREE.DynamicDrawUsage);
+  ageAttr.setUsage(THREE.DynamicDrawUsage);
 
   geo.setAttribute('position', posAttr);
   geo.setAttribute('uv', uvAttr);
   geo.setAttribute('aWakeAlpha', alphaAttr);
+  geo.setAttribute('aWakeAge', ageAttr);
   geo.setIndex(indices);
 
+  // Shared live Ocean A50 lighting uniforms (synced safely with fallbacks)
   const uTime = uniform(0);
   const uLightBoost = uniform(0);
   const uFoamGain = uniform(1.0);
+  const uWakeSpeed = uniform(0);
+  const uWakeYaw = uniform(0);
+  const uWakeFogCol = uniform(new THREE.Color(0x1e2731));
+  const uWakeSunDir = uniform(new THREE.Vector3(-0.46, 0.34, -0.82).normalize());
+  const uWakeBoltDir = uniform(new THREE.Vector3(0.0, 0.9, -0.4).normalize());
+
   const aWakeAlpha = attribute('aWakeAlpha', 'float');
+  const aWakeAge = attribute('aWakeAge', 'float');
   const vWakeAlpha = varying(aWakeAlpha, 'vWakeAlpha');
+  const vWakeAge = varying(aWakeAge, 'vWakeAge');
 
   const wakeFrag = Fn(() => {
     const wuv = uv();
     const across = wuv.x;
     const arcLen = wuv.y;
+    const ageNorm = clamp(vWakeAge, float(0.0), float(1.0));
 
-    // Outer edge feather + churning dual Kelvin ribbons + turbulent frothy centerline
-    const outerFade = smoothstep(float(0.0), float(0.15), across)
-      .mul(float(1.0).sub(smoothstep(float(0.85), float(1.0), across)));
-    const twinDist = min(abs(across.sub(0.22)), abs(across.sub(0.78)));
-    const twinBands = float(1.0).sub(smoothstep(float(0.06), float(0.27), twinDist));
-    const centerChurn = float(1.0).sub(smoothstep(float(0.0), float(0.42), abs(across.sub(0.5)))).mul(0.88);
-    const ribbonProfile = max(twinBands, centerChurn).mul(outerFade);
+    // Domain warp eliminates ALL straight left/right borders and blotchy square cells
+    const warpLow = mx_noise_float(vec2(across.mul(3.4).add(1.3), arcLen.mul(0.085).sub(uTime.mul(0.03))));
+    const warpFine = mx_noise_float(vec2(across.mul(9.2).sub(4.1), arcLen.mul(0.21).add(uTime.mul(0.045))));
+    const warpedAcross = across.add(warpLow.mul(0.11)).add(warpFine.mul(0.045));
 
-    // Lacy wind-streaked cellular turbulence locked in world space along curved turn path
-    const p1 = vec2(across.mul(5.8), arcLen.mul(0.22).add(uTime.mul(0.06)));
-    const p2 = vec2(across.mul(14.5).add(3.7), arcLen.mul(0.55).sub(uTime.mul(0.10)));
-    const p3 = vec2(across.mul(24.0).sub(9.1), arcLen.mul(1.05).add(uTime.mul(0.14)));
-    const n1 = mx_noise_float(p1).mul(0.5).add(0.5);
-    const n2 = float(1.0).sub(smoothstep(float(0.0), float(0.55), abs(mx_noise_float(p2))));
-    const n3 = mx_noise_float(p3).mul(0.5).add(0.5);
-    const lace = smoothstep(float(0.18), float(0.68), n1.mul(0.42).add(n2.mul(0.38)).add(n3.mul(0.20)));
+    // Seamless bilateral edge dissolution (guaranteed zero alpha well before mesh borders!)
+    const edgeL = smoothstep(float(0.04), float(0.26), warpedAcross);
+    const edgeR = float(1.0).sub(smoothstep(float(0.74), float(0.96), warpedAcross));
+    const latEnv = edgeL.mul(edgeR);
 
-    // Bright churned aerated seafoam reacting dramatically to lightning (Target Frames 3 & 4)
-    const baseCol = mix(color(0x7c8f9f), color(0xdde8f2), clamp(vWakeAlpha.mul(1.15).add(uLightBoost.mul(0.6)), 0.0, 1.0));
-    const litCol = baseCol.mul(float(0.58).add(uLightBoost.mul(1.65)));
+    // Smooth longitudinal feathering at stern start & distant tail dissolve (zero hard start cut!)
+    const sternTuck = smoothstep(float(0.0), float(0.14), ageNorm);
+    const tailDissolve = pow(max(float(1.0).sub(ageNorm), float(0.0001)), float(1.45));
+    const longEnv = sternTuck.mul(tailDissolve);
+
+    // True Kelvin V-wake evolution: dense stern churn -> dual angled V-arms + yaw-asymmetric outer crest
+    const armSpread = mix(float(0.16), float(0.32), smoothstep(float(0.02), float(0.55), ageNorm));
+    const yawBias = clamp(uWakeYaw.mul(0.08), float(-0.07), float(0.07));
+    const portArmDist = abs(warpedAcross.sub(float(0.5).sub(armSpread)));
+    const stbdArmDist = abs(warpedAcross.sub(float(0.5).add(armSpread)));
+    const portWeight = float(1.0).add(clamp(yawBias.mul(-5.0), float(0.0), float(0.38)));
+    const stbdWeight = float(1.0).add(clamp(yawBias.mul(5.0), float(0.0), float(0.38)));
+
+    const armWidth = mix(float(0.095), float(0.165), ageNorm);
+    const portArm = float(1.0).sub(smoothstep(float(0.015), armWidth, portArmDist)).mul(portWeight);
+    const stbdArm = float(1.0).sub(smoothstep(float(0.015), armWidth, stbdArmDist)).mul(stbdWeight);
+    const kelvinArms = max(portArm, stbdArm).mul(smoothstep(float(0.015), float(0.14), ageNorm));
+
+    // Churning aerated prop/rudder wash fading backward into braided eddies
+    const centerDist = abs(warpedAcross.sub(0.5));
+    const nearChurn = float(1.0).sub(smoothstep(float(0.0), mix(float(0.30), float(0.22), ageNorm), centerDist))
+      .mul(mix(float(1.0), float(0.26), smoothstep(float(0.06), float(0.68), ageNorm)));
+
+    // Braided counter-rotating eddy filaments stretched longitudinally along the wake path
+    const braidA = abs(sin(arcLen.mul(0.28).sub(uTime.mul(0.85)).add(warpedAcross.mul(10.5)).add(warpLow.mul(2.8))));
+    const braidB = abs(sin(arcLen.mul(0.34).sub(uTime.mul(0.70)).sub(warpedAcross.mul(11.2)).add(warpFine.mul(2.1))));
+    const eddyFilaments = pow(max(float(1.0).sub(min(braidA, braidB)), float(0.0001)), float(2.4))
+      .mul(smoothstep(float(0.02), float(0.16), ageNorm))
+      .mul(float(1.0).sub(ageNorm.mul(0.62)));
+
+    const wakeDensity = max(max(kelvinArms.mul(0.95), nearChurn), eddyFilaments.mul(0.58));
+
+    // Fine wind-sheared lacy foam streaks (high-aspect-ratio stretched noise — zero blotchy cells!)
+    const fStr1 = mx_noise_float(vec2(warpedAcross.mul(11.5).add(warpLow.mul(1.8)), arcLen.mul(0.14).add(uTime.mul(0.05)))).mul(0.5).add(0.5);
+    const fStr2 = mx_noise_float(vec2(warpedAcross.mul(26.0).sub(3.4), arcLen.mul(0.38).sub(uTime.mul(0.08)))).mul(0.5).add(0.5);
+    const fBub = mx_noise_float(vec2(warpedAcross.mul(44.0).add(7.1), arcLen.mul(0.95).add(uTime.mul(0.12)))).mul(0.5).add(0.5);
+    const laceRaw = fStr1.mul(0.46).add(fStr2.mul(0.34)).add(fBub.mul(0.20));
+    // Core stern foam stays rich & frothy; old Kelvin trails break into delicate lacy wisps
+    const laceThreshLow = mix(float(0.16), float(0.40), ageNorm);
+    const laceThreshHi = mix(float(0.62), float(0.84), ageNorm);
+    const lace = smoothstep(laceThreshLow, laceThreshHi, laceRaw);
+
+    // S++ Ocean A50 optical shading: subsurface sea-teal aerated base -> crisp storm-silver crests -> lightning/moon specular
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
+    const microSlope = vec2(warpFine.mul(0.24), fStr2.sub(0.5).mul(0.18));
+    const N = normalize(vec3(microSlope.x, float(1.0), microSlope.y));
+    const moonGlint = pow(max(dot(reflect(viewDir.negate(), N), uWakeSunDir), float(0.0001)), float(18.0));
+    const boltGlint = pow(max(dot(reflect(viewDir.negate(), N), uWakeBoltDir), float(0.0001)), float(14.0));
+
+    const crestMix = clamp(lace.mul(0.85).add(nearChurn.mul(0.42)).sub(ageNorm.mul(0.28)), float(0.0), float(1.0));
+    const sssTeal = color(0x0d363e);
+    const stormFoam = mix(uWakeFogCol, color(0x889faf), float(0.68));
+    const brightCap = color(0xd8e8f5);
+    let foamCol = mix(sssTeal, stormFoam, smoothstep(float(0.08), float(0.58), crestMix));
+    foamCol = mix(foamCol, brightCap, smoothstep(float(0.56), float(0.95), crestMix).mul(float(0.72).add(uLightBoost.mul(0.55))));
+    // Preserve moody night-storm sea contrast while catching crisp moon & lightning highlights
+    const ambientMul = float(0.52).add(uLightBoost.mul(1.15));
+    foamCol = foamCol.mul(ambientMul)
+      .add(color(0xc9e0f5).mul(moonGlint.mul(0.32)))
+      .add(color(0xd8eeff).mul(boltGlint.mul(uLightBoost.mul(0.95))));
 
     const alpha = clamp(
-      ribbonProfile.mul(lace).mul(vWakeAlpha).mul(float(WAKE_MAX_OPACITY)).mul(uFoamGain),
-      0.0,
-      float(0.88)
+      wakeDensity.mul(lace).mul(latEnv).mul(longEnv).mul(vWakeAlpha).mul(float(WAKE_MAX_OPACITY)).mul(uFoamGain),
+      float(0.0),
+      float(0.82)
     );
     appendHullDiscardCheck();
-    return vec4(litCol, alpha);
+    return vec4(foamCol, alpha);
   });
 
   const mat = new THREE.MeshBasicNodeMaterial({
@@ -168,15 +237,17 @@ export function createShipWakeRibbon(scene, options = {}) {
   mesh.visible = false;
   scene.add(mesh);
 
-  // GPU instanced bow-wave spray & turbulent wake mist particles (pure vertex-animated!)
-  const SPRAY_COUNT = options.sprayCount ?? 180;
+  // ── GPU Instanced Velocity-Stretched Bow-Cut Spray & Spindrift (Intel UHD capped!) ──
+  // Note: Detached floating bow-curl ribbon mesh removed to eliminate bow-side clipping artifact;
+  // bow-cut foam now integrates strictly into Ocean A50's displaced surface shader (hullFoam).
+  const SPRAY_COUNT = options.sprayCount ?? (isPlayer ? 128 : 68);
   const sprayGeo = new THREE.PlaneGeometry(1, 1);
   const uShipPos = uniform(new THREE.Vector3());
   const uShipFwd = uniform(new THREE.Vector3(0, 0, 1));
   const uShipRight = uniform(new THREE.Vector3(1, 0, 0));
   const uSpraySpeed = uniform(0);
   const uSprayHalfW = uniform(halfWidthBase);
-  const uSprayBowZ = uniform(sternOffset * 1.15);
+  const uSprayBowZ = uniform(bowHalfLen);
 
   const sIdx = instanceIndex;
   const sRandA = hash(sIdx.add(uint(17)));
@@ -184,40 +255,44 @@ export function createShipWakeRibbon(scene, options = {}) {
   const sRandC = hash(sIdx.add(uint(2411)));
   const sRandD = hash(sIdx.add(uint(5197)));
 
-  const sLifePeriod = mix(float(0.65), float(1.45), sRandC);
+  const sLifePeriod = mix(float(0.55), float(1.30), sRandC);
   const sAge = fract(uTime.div(sLifePeriod).add(sRandA));
   const sAgeSec = sAge.mul(sLifePeriod);
 
-  // Alternate port/starboard bow spray shoulders bursting outward and trailing back
-  const sideSign = sRandB.greaterThan(0.5).select(float(1.0), float(-1.0));
-  const isBow = sRandD.greaterThan(0.28);
+  // Directional bow flare burst (76%) + turn-accented side/quarter spray (24%)
+  const sideBase = sRandB.greaterThan(0.5).select(float(1.0), float(-1.0));
+  const turnSideBoost = float(1.0).add(clamp(uWakeYaw.mul(sideBase).mul(0.55), float(-0.22), float(0.48)));
+  const isBow = sRandD.greaterThan(0.24);
   const emitForward = isBow.select(
-    uSprayBowZ.sub(sRandA.mul(uSprayBowZ.mul(0.55))),
-    uSprayBowZ.negate().mul(mix(float(0.65), float(1.25), sRandA))
+    uSprayBowZ.mul(mix(float(0.58), float(1.02), sRandA)),
+    uSprayBowZ.mul(mix(float(-0.72), float(0.32), sRandA))
   );
   const emitSide = isBow.select(
-    sideSign.mul(uSprayHalfW.mul(mix(float(0.32), float(0.88), sRandC))),
-    sideSign.mul(uSprayHalfW.mul(mix(float(0.15), float(1.10), sRandC)))
+    sideBase.mul(uSprayHalfW.mul(mix(float(0.18), float(0.76), sRandC))),
+    sideBase.mul(uSprayHalfW.mul(mix(float(0.68), float(1.04), sRandC)))
   );
 
-  const speedFactor = clamp(uSpraySpeed.div(float(12.0)), float(0.0), float(1.4));
-  const outVel = sideSign.mul(mix(float(2.2), float(6.5), sRandB)).mul(speedFactor);
-  const upVel = isBow.select(mix(float(3.6), float(8.8), sRandD), mix(float(1.6), float(4.2), sRandD)).mul(speedFactor);
-  const aftDrift = mix(float(-2.0), float(-7.5), sRandA).mul(speedFactor);
+  const speedFactor = clamp(uSpraySpeed.div(float(12.5)), float(0.0), float(1.45));
+  const outVel = sideBase.mul(mix(float(2.4), float(7.2), sRandB)).mul(speedFactor).mul(turnSideBoost);
+  const upVel = isBow.select(mix(float(3.8), float(9.2), sRandD), mix(float(1.8), float(4.6), sRandD)).mul(speedFactor).mul(turnSideBoost);
+  const aftDrift = mix(float(-2.8), float(-8.5), sRandA).mul(speedFactor);
 
   const localOffX = emitSide.add(outVel.mul(sAgeSec));
-  const localOffY = upVel.mul(sAgeSec).sub(float(5.6).mul(sAgeSec).mul(sAgeSec)).add(0.4);
+  const localOffY = upVel.mul(sAgeSec).sub(float(6.8).mul(sAgeSec).mul(sAgeSec)).add(0.45);
   const localOffZ = emitForward.add(aftDrift.mul(sAgeSec));
 
   const sprayCenter = uShipPos
     .add(uShipRight.mul(localOffX))
     .add(uShipFwd.mul(localOffZ))
-    .add(vec3(float(0.0), max(localOffY, float(-0.2)), float(0.0)));
+    .add(vec3(float(0.0), max(localOffY, float(-0.15)), float(0.0)));
 
   const toCam = normalize(cameraPosition.sub(sprayCenter));
   const camRight = normalize(cross(vec3(0.0, 1.0, 0.0), toCam).add(vec3(0.0001, 0.0, 0.0)));
   const camUp = normalize(cross(toCam, camRight));
-  const pSize = mix(float(0.85), float(3.4), sAge).mul(mix(float(0.75), float(1.55), sRandC));
+  // Anisotropic wind/trajectory stretching eliminates circular polka-dot look
+  const pScale = mix(float(0.65), float(3.2), sAge).mul(mix(float(0.72), float(1.42), sRandC));
+  const pWidth = pScale.mul(isBow.select(float(0.82), float(1.18)));
+  const pHeight = pScale.mul(isBow.select(float(1.38), float(0.88)));
 
   const sprayMat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
@@ -226,17 +301,20 @@ export function createShipWakeRibbon(scene, options = {}) {
     fog: true,
   });
   sprayMat.positionNode = sprayCenter
-    .add(camRight.mul(positionLocal.x.mul(pSize)))
-    .add(camUp.mul(positionLocal.y.mul(pSize)));
+    .add(camRight.mul(positionLocal.x.mul(pWidth)))
+    .add(camUp.mul(positionLocal.y.mul(pHeight)));
 
   const sUV = uv().sub(0.5);
   const sDist = length(sUV).mul(2.0);
-  const sMask = pow(max(float(1.0).sub(sDist), float(0.0001)), float(2.2));
-  const sFade = smoothstep(float(0.0), float(0.14), sAge).mul(float(1.0).sub(smoothstep(float(0.42), float(1.0), sAge)));
-  const sSpeedGate = smoothstep(float(1.2), float(6.0), uSpraySpeed);
-  const sprayLit = mix(color(0x889cab), color(0xe4effa), uLightBoost.mul(0.85)).mul(float(0.62).add(uLightBoost.mul(1.2)));
+  const sBreakup = mx_noise_float(sUV.mul(8.5).add(vec2(sRandA.mul(13.0), sRandB.mul(17.0)))).mul(0.5).add(0.5);
+  const sMask = pow(max(float(1.0).sub(sDist), float(0.0001)), float(1.9))
+    .mul(smoothstep(float(0.18), float(0.74), sBreakup.add(float(1.0).sub(sDist).mul(0.45))));
+  const sFade = smoothstep(float(0.0), float(0.12), sAge).mul(float(1.0).sub(smoothstep(float(0.38), float(1.0), sAge)));
+  const sSpeedGate = smoothstep(float(1.0), float(5.4), uSpraySpeed);
+  const sprayLit = mix(color(0x16444c), mix(uWakeFogCol, color(0xdceaf7), float(0.78)), sBreakup.mul(0.65).add(0.35))
+    .mul(float(0.58).add(uLightBoost.mul(1.25)));
   const sprayFrag = Fn(() => {
-    const a = clamp(sMask.mul(sFade).mul(sSpeedGate).mul(0.32).mul(uFoamGain), float(0.0), float(0.55));
+    const a = clamp(sMask.mul(sFade).mul(sSpeedGate).mul(0.42).mul(uFoamGain), float(0.0), float(0.58));
     appendHullDiscardCheck();
     return vec4(sprayLit, a);
   });
@@ -260,21 +338,29 @@ export function createShipWakeRibbon(scene, options = {}) {
   let totalArc = 0;
   let lastAnchorX = 0;
   let lastAnchorZ = 0;
+  let prevHeading = 0;
+  let hasPrevHeading = false;
+  let smoothYawRate = 0;
   let hasActiveWake = false;
 
   function reset() {
     initialized = false;
+    hasPrevHeading = false;
+    smoothYawRate = 0;
     emitTimer = 0;
     totalArc = 0;
     for (let i = 0; i < WAKE_NODE_COUNT; i++) {
       nodes[i].age = maxAge + 1;
       nodes[i].strength = 0;
       nodes[i].spread = 0;
-      alphas[i * 3] = 0;
-      alphas[i * 3 + 1] = 0;
-      alphas[i * 3 + 2] = 0;
+      const vi = i * WAKE_COLS;
+      for (let c = 0; c < WAKE_COLS; c++) {
+        alphas[vi + c] = 0;
+        ages[vi + c] = 1;
+      }
     }
     alphaAttr.needsUpdate = true;
+    ageAttr.needsUpdate = true;
     mesh.visible = false;
     sprayMesh.visible = false;
     hasActiveWake = false;
@@ -282,9 +368,10 @@ export function createShipWakeRibbon(scene, options = {}) {
 
   function setDimensions(beam, halfLength) {
     halfWidthBase = Math.max(2.6, (beam || 8) * 0.56);
-    sternOffset = Math.max(4.0, (halfLength || 15) * 0.48);
+    sternOffset = Math.max(4.0, (halfLength || 15) * 0.50);
+    bowHalfLen = Math.max(8.0, (halfLength || 15) * 0.94);
     uSprayHalfW.value = halfWidthBase;
-    uSprayBowZ.value = Math.max(8.0, (halfLength || 15) * 0.88);
+    uSprayBowZ.value = bowHalfLen;
   }
 
   function update(elapsedTime, dt, shipPos, forward, right, currentSpeed, maxSpeed = 14) {
@@ -293,26 +380,46 @@ export function createShipWakeRibbon(scene, options = {}) {
     const fwdSpd = Math.max(0, currentSpeed);
     const sx = shipPos.x - forward.x * sternOffset;
     const sz = shipPos.z - forward.z * sternOffset;
-    const wakeStrength = smoothstepJS(0.45, Math.max(1.2, maxSpeed * 0.52), fwdSpd);
+    const wakeStrength = smoothstepJS(0.38, Math.max(1.2, maxSpeed * 0.50), fwdSpd);
 
-    // Sync global lightning & foam slider uniforms if available
-    if (_activeOceanFFT) {
-      uFoamGain.value = _activeOceanFFT.params._globalFoamGain ?? 1.0;
-      uLightBoost.value = _activeOceanFFT.params._globalLightning ?? 0.0;
+    // Derive live yaw rate from ship heading vector (zero API change needed for ship.js / enemies.js)
+    const curHeading = Math.atan2(forward.x, forward.z);
+    let rawYawRate = 0;
+    if (hasPrevHeading && stepDt > 0.001) {
+      let dH = curHeading - prevHeading;
+      while (dH > Math.PI) dH -= Math.PI * 2;
+      while (dH < -Math.PI) dH += Math.PI * 2;
+      rawYawRate = Math.max(-1.8, Math.min(1.8, dH / stepDt));
+    }
+    prevHeading = curHeading;
+    hasPrevHeading = true;
+    smoothYawRate += (rawYawRate - smoothYawRate) * (1 - Math.exp(-stepDt * 5.0));
+
+    // Sync Ocean A50 lighting & parameters safely (zero crash if missing)
+    const gp = _activeOceanFFT?.params;
+    if (gp) {
+      uFoamGain.value = gp._globalFoamGain ?? 1.0;
+      uLightBoost.value = gp._globalLightning ?? 0.0;
+      if (gp._globalFogColor) uWakeFogCol.value.copy(gp._globalFogColor);
+      if (gp._globalSunDir) uWakeSunDir.value.copy(gp._globalSunDir);
+      if (gp._globalLightningDir) uWakeBoltDir.value.copy(gp._globalLightningDir);
     }
 
-    // Update GPU spray shader uniforms
+    uWakeSpeed.value = fwdSpd;
+    uWakeYaw.value = smoothYawRate;
     uShipPos.value.copy(shipPos);
     uShipFwd.value.copy(forward);
     uShipRight.value.copy(right);
     uSpraySpeed.value = fwdSpd;
-    sprayMesh.visible = fwdSpd > 1.25;
+    sprayMesh.visible = fwdSpd > 1.05;
 
-    // Fast skip: when stopped with zero lingering wake nodes, avoid 114 FFT height lookups
+    // Fast skip when stopped with zero lingering wake
     if (initialized && wakeStrength <= 0.001 && !hasActiveWake) {
       if (mesh.visible) mesh.visible = false;
       return;
     }
+
+    const spreadVel = WAKE_SPREAD_BASE + Math.min(2.6, fwdSpd * 0.16) + Math.abs(smoothYawRate) * 0.85;
 
     if (!initialized || Math.hypot(sx - lastAnchorX, sz - lastAnchorZ) > 55) {
       for (let i = 0; i < WAKE_NODE_COUNT; i++) {
@@ -330,12 +437,12 @@ export function createShipWakeRibbon(scene, options = {}) {
         const n = nodes[i];
         if (n.age <= maxAge) {
           n.age += stepDt;
-          n.spread += stepDt * WAKE_SPREAD_RATE;
+          n.spread += stepDt * spreadVel;
         }
       }
       const movedDist = Math.hypot(sx - lastAnchorX, sz - lastAnchorZ);
       emitTimer += stepDt;
-      const emitSpacing = Math.max(1.3, Math.min(3.5, halfWidthBase * 0.52));
+      const emitSpacing = Math.max(1.2, Math.min(3.2, halfWidthBase * 0.48));
       if (wakeStrength > 0.001 && (movedDist >= emitSpacing || emitTimer >= WAKE_EMIT_INTERVAL)) {
         totalArc += movedDist;
         const recycled = nodes.pop();
@@ -363,33 +470,39 @@ export function createShipWakeRibbon(scene, options = {}) {
     let anyVisible = false;
     for (let i = 0; i < WAKE_NODE_COUNT; i++) {
       const n = nodes[i];
-      const life = Math.max(0, 1 - n.age / maxAge);
-      const headSoft = i === 0 ? 0.90 : 1.0;
-      const tailFade = Math.pow(life, 1.15) * headSoft * n.strength;
-      if (tailFade > 0.004) anyVisible = true;
+      const ageNorm = Math.max(0, Math.min(1, n.age / maxAge));
+      const life = 1 - ageNorm;
+      // Zero hard starting edge: smooth stern tuck-in over nodes 0->3
+      const sternFade = i === 0 ? 0.0 : i === 1 ? 0.36 : i === 2 ? 0.78 : 1.0;
+      const rowStrength = life > 0.001 ? n.strength * sternFade : 0;
+      if (rowStrength * life > 0.004) anyVisible = true;
 
-      const halfW = n.baseHalfW + n.spread;
-      const lx = n.x - n.rx * halfW, lz = n.z - n.rz * halfW;
-      const rxP = n.x + n.rx * halfW, rzP = n.z + n.rz * halfW;
+      // Wide feathered span so shader noise dissolves edges long before geometry borders
+      const halfW = n.baseHalfW * 1.18 + n.spread * 1.25;
+      const vi = i * WAKE_COLS;
+      for (let c = 0; c < WAKE_COLS; c++) {
+        const u = c / (WAKE_COLS - 1); // 0, 0.25, 0.5, 0.75, 1.0
+        const lat = (u - 0.5) * 2.0;   // -1 .. +1
+        const px = n.x + n.rx * (lat * halfW);
+        const pz = n.z + n.rz * (lat * halfW);
+        // Subtle Kelvin arm ridge lift at columns 1 & 3; flush with sea at outer feathered borders 0 & 4
+        const ridgeLift = (c === 1 || c === 3) ? (0.11 * life * n.strength) : (c === 2 ? 0.07 * life : 0.02);
+        const py = sampleOceanHeight(px, pz, elapsedTime) + ridgeLift;
 
-      const ly = sampleOceanHeight(lx, lz, elapsedTime) + 0.09;
-      const cy = sampleOceanHeight(n.x, n.z, elapsedTime) + 0.09;
-      const ry = sampleOceanHeight(rxP, rzP, elapsedTime) + 0.09;
+        const v3 = (vi + c) * 3;
+        positions[v3] = px;
+        positions[v3 + 1] = py;
+        positions[v3 + 2] = pz;
 
-      const vi = i * 3;
-      const v3 = vi * 3;
-      positions[v3] = lx; positions[v3 + 1] = ly; positions[v3 + 2] = lz;
-      positions[v3 + 3] = n.x; positions[v3 + 4] = cy; positions[v3 + 5] = n.z;
-      positions[v3 + 6] = rxP; positions[v3 + 7] = ry; positions[v3 + 8] = rzP;
+        const u2 = (vi + c) * 2;
+        uvs[u2] = u;
+        uvs[u2 + 1] = n.arcDist;
 
-      const u2 = vi * 2;
-      uvs[u2] = 0.0; uvs[u2 + 1] = n.arcDist;
-      uvs[u2 + 2] = 0.5; uvs[u2 + 3] = n.arcDist;
-      uvs[u2 + 4] = 1.0; uvs[u2 + 5] = n.arcDist;
-
-      alphas[vi] = tailFade;
-      alphas[vi + 1] = tailFade;
-      alphas[vi + 2] = tailFade;
+        // Hard vertex-level border fade guarantees ZERO straight edge cutout
+        const colEnv = (c === 0 || c === WAKE_COLS - 1) ? 0.0 : 1.0;
+        alphas[vi + c] = rowStrength * colEnv;
+        ages[vi + c] = ageNorm;
+      }
     }
 
     hasActiveWake = anyVisible;
@@ -398,6 +511,7 @@ export function createShipWakeRibbon(scene, options = {}) {
       posAttr.needsUpdate = true;
       uvAttr.needsUpdate = true;
       alphaAttr.needsUpdate = true;
+      ageAttr.needsUpdate = true;
     }
   }
 
@@ -779,7 +893,7 @@ export function createOcean(sunDirection, options = {}) {
         .mul(smoothstep(float(0.22), float(0.72), streakB.mul(0.6).add(fineBubbles.mul(0.4))))
         .mul(0.85);
 
-      // Contact foam hugging player & active enemy warship hulls
+      // Tapered bow-cut contact foam & side-hull displacement wash hugging player + enemy hulls
       let hullFoam = float(0.0);
       for (let i = 0; i < MAX_HULLS; i++) {
         const hp = uHullPos[i];
@@ -787,12 +901,16 @@ export function createOcean(sunDirection, options = {}) {
         const rel = positionWorld.xz.sub(hp.xy);
         const lx = dot(rel, hd.zw);
         const lz = dot(rel, hd.xy);
-        const ellip = length(vec2(lx.div(max(hp.z, float(1.0))), lz.div(max(hp.w, float(1.0)))));
-        const band = smoothstep(float(0.72), float(0.95), ellip)
-          .mul(float(1.0).sub(smoothstep(float(1.02), float(1.58), ellip)));
+        const normZ = lz.div(max(hp.w, float(1.0)));
+        // Taper beam sharper toward the bow (+Z) and broaden slightly past stern (-Z)
+        const beamTaper = mix(float(1.06), float(0.56), smoothstep(float(0.1), float(1.05), normZ));
+        const ellip = length(vec2(lx.div(max(hp.z.mul(beamTaper), float(0.8))), normZ));
+        const outerSpan = mix(float(1.48), float(1.88), smoothstep(float(-0.2), float(0.95), normZ));
+        const band = smoothstep(float(0.76), float(0.96), ellip)
+          .mul(float(1.0).sub(smoothstep(float(1.02), outerSpan, ellip)));
         hullFoam = max(hullFoam, band);
       }
-      hullFoam = hullFoam.mul(smoothstep(float(0.24), float(0.74), streakA.mul(0.45).add(fineBubbles.mul(0.55)))).mul(0.88);
+      hullFoam = hullFoam.mul(smoothstep(float(0.20), float(0.72), streakA.mul(0.42).add(streakB.mul(0.28)).add(fineBubbles.mul(0.30)))).mul(0.86);
 
       const foamDistFade = float(1.0).sub(smoothstep(float(280.0), float(760.0), camDist));
       const totalFoam = clamp(
@@ -955,8 +1073,16 @@ export function createOcean(sunDirection, options = {}) {
       uTime.value = elapsedTime;
       uLightningBoost.value = lightningStrength;
       fft.params._globalLightning = lightningStrength;
-      if (lightningPos) uLightningDir.value.copy(lightningPos).normalize();
-      if (fogColor) uFogColor.value.copy(fogColor);
+      fft.params._globalFoamGain = currentParams.foam;
+      if (lightningPos) {
+        uLightningDir.value.copy(lightningPos).normalize();
+        fft.params._globalLightningDir = uLightningDir.value;
+      }
+      if (fogColor) {
+        uFogColor.value.copy(fogColor);
+        fft.params._globalFogColor = uFogColor.value;
+      }
+      fft.params._globalSunDir = uSunDir.value;
       if (env?.fog) uFogDensity.value = env.fog.density;
 
       // Advance GPU Stockham FFT cascades + foam accumulation + async readback

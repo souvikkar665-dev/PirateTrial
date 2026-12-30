@@ -957,6 +957,224 @@ kbd {
   background: #f5da8a;
 }
 
+/* ═══════════════════════════════════════════════════════════════════════════
+   S++ DARK-MYTHIC TUTORIAL & KEYBIND LEDGER (zero backdrop-filter / blur)
+   Positioned left-mid clear of Telemetry, Boss Bar, Sea Chart, Hull & Helm
+   ═══════════════════════════════════════════════════════════════════════════ */
+.tutorial-guide-panel {
+  position: fixed;
+  top: 44px;
+  left: 12px;
+  z-index: 23;
+  width: 288px;
+  max-height: calc(100vh - 204px);
+  pointer-events: none;
+}
+
+.tutorial-guide-panel[hidden] {
+  display: none;
+}
+
+.guide-ink-wash {
+  position: absolute;
+  inset: -14px -18px -16px -14px;
+  width: calc(100% + 32px);
+  height: calc(100% + 30px);
+  object-fit: fill;
+  opacity: 0.44;
+  pointer-events: none;
+}
+
+.guide-card-shell {
+  position: relative;
+  border-radius: 3px;
+  overflow: hidden;
+  pointer-events: auto;
+  background: linear-gradient(170deg, rgba(24, 17, 12, 0.94) 0%, rgba(10, 7, 5, 0.96) 100%);
+  border: 1.5px solid #a6823f;
+  outline: 1px solid rgba(36, 22, 8, 0.85);
+  outline-offset: -4px;
+  box-shadow:
+    inset 0 1px 0 rgba(242, 214, 150, 0.34),
+    0 8px 22px rgba(0, 0, 0, 0.84);
+}
+
+.guide-parchment-tex {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.10;
+  pointer-events: none;
+}
+
+.guide-inner {
+  position: relative;
+  z-index: 2;
+  padding: 10px 12px 11px;
+  overflow-y: auto;
+  max-height: calc(100vh - 208px);
+  scrollbar-width: thin;
+  scrollbar-color: #9e7b3a rgba(10, 7, 5, 0.5);
+}
+
+.guide-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.guide-kicker {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: #e6c667;
+}
+
+.guide-head h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #f6e7c4;
+}
+
+.guide-close-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 2px;
+  border: 1px solid #d4af58;
+  background: linear-gradient(180deg, #7c581e 0%, #3d280a 100%);
+  color: #fff2d0;
+  font-family: var(--font-display);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.guide-close-btn:hover {
+  background: linear-gradient(180deg, #a6782a 0%, #573a10 100%);
+}
+
+.guide-flow-note {
+  font-family: var(--font-body);
+  font-size: 10.5px;
+  line-height: 1.32;
+  color: #d6c5a0;
+  margin-bottom: 7px;
+}
+
+.guide-flow-note kbd,
+.guide-objectives kbd,
+.guide-keys kbd {
+  min-width: 14px;
+  padding: 0 3.5px;
+  font-size: 7.8px;
+  line-height: 1.35;
+}
+
+.guide-objectives {
+  list-style: none;
+  margin: 0 0 7px;
+  padding: 6px 8px;
+  background: rgba(8, 5, 4, 0.56);
+  border-left: 2px solid #b58d3e;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-body);
+  font-size: 10.5px;
+  color: #ede0c2;
+}
+
+.guide-objectives li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.guide-objectives li.is-done {
+  color: rgba(142, 214, 166, 0.85);
+  text-decoration: line-through;
+}
+
+.tut-check {
+  width: 9px;
+  height: 9px;
+  border-radius: 1px;
+  border: 1px solid #d4af58;
+  background: rgba(12, 8, 5, 0.85);
+  flex-shrink: 0;
+}
+
+.guide-objectives li.is-done .tut-check {
+  background: #3ec47c;
+  border-color: #3ec47c;
+}
+
+.guide-divider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 5px;
+  font-family: var(--font-display);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #d4b064;
+}
+
+.guide-divider::before,
+.guide-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(196, 158, 78, 0.36);
+}
+
+.guide-keys {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.guide-keys > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  border-bottom: 1px solid rgba(154, 122, 58, 0.12);
+  padding-bottom: 2px;
+}
+
+.guide-keys dt {
+  margin: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.guide-keys dd {
+  margin: 0;
+  text-align: right;
+  font-family: var(--font-body);
+  font-size: 10px;
+  color: #d4c4a2;
+  line-height: 1.22;
+}
+
 /* ── Combat Lock Notice, Toasts & Hit Marker ── */
 #dock-prompt {
   position: fixed;
@@ -1194,4 +1412,5 @@ kbd {
 
 @media (max-width: 960px) {
   #player-hull-gauge { bottom: 130px; left: 12px; }
+  .tutorial-guide-panel { width: 248px; max-height: calc(100vh - 280px); }
 }
