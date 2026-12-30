@@ -427,9 +427,18 @@ export function initCannons(scene, ship, camera, controls, audioCtx, masterCompr
     });
   }
 
-  // Keep the 2 front-facing Bow Chaser cannon models, mounts & forward firing 100% intact
+  // Keep the 2 front-facing Bow Chaser mounts, muzzle anchors & forward firing 100% intact;
+  // hide ONLY their renderable cannon barrel/breech/ring meshes visually (zero shadow cost).
   for (const bx of [-0.95, 0.95]) {
     const b = buildCannonMesh(barrelGeo, breechGeo, ringGeo, ironMat);
+    if (b?.pivot) {
+      b.pivot.traverse((obj) => {
+        if (obj.isMesh) {
+          obj.visible = false;
+          obj.castShadow = false;
+        }
+      });
+    }
     b.pivot.position.set(bx, 5.75, 6.2);
     b.pivot.rotation.y = 0; // barrel +Z aims straight ahead (+Z)
     b.barrelGroup.rotation.x = -0.16;

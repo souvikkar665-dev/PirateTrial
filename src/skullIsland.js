@@ -281,9 +281,10 @@ function createSkullIslandMaterial(baseMap, pbrLayers, uniforms) {
   const mat = new THREE.MeshStandardNodeMaterial({
     color: 0xffffff,
     map: baseMap || null,
-    roughness: 0.62,
-    metalness: 0.03, // strict dielectric rock & moss — parity with other islands, never chrome/plastic
-    envMapIntensity: 1.18, // wet storm sheen without overcast-sky gray washout
+    roughness: 0.72,
+    metalness: 0.03, // strict dielectric rock & foliage — never chrome or plastic
+    envMapIntensity: 0.85, // moody dark storm parity — avoids overcast/lightning washout
+    fog: true,
   });
 
   // Never mutate shared texture needlessly; ensure sRGB decoding once if missing
@@ -304,105 +305,106 @@ function createSkullIslandMaterial(baseMap, pbrLayers, uniforms) {
   const uvXY = positionWorld.xy.mul(uvScale);
   const uvZY = positionWorld.zy.mul(uvScale);
 
-  // 100% pure native GLB albedo (NO slate desaturation, NO wet-gray crush, NO hue shift!)
+  // 100% pure native GLB albedo preserved intact (ZERO green tint, ZERO desaturation, ZERO overwrite!)
   const glbRaw = baseMap ? texture(baseMap).rgb : vec3(0.18, 0.20, 0.19);
   const rawLum = dot(glbRaw, vec3(0.2126, 0.7152, 0.0722));
-  const mossHint = smoothstep(float(0.006), float(0.045), glbRaw.g.sub(max(glbRaw.r, glbRaw.b).mul(0.88)))
-    .mul(smoothstep(float(0.18), float(0.65), normalWorldGeometry.y));
+  const bakedGreenMask = smoothstep(
+    float(0.0012),
+    float(0.0055),
+    glbRaw.g.sub(max(glbRaw.r, glbRaw.b).mul(0.88))
+  ).mul(float(1.0).sub(smoothstep(float(0.048), float(0.105), rawLum)));
   const bakedAmber = smoothstep(float(0.08), float(0.28), glbRaw.r.sub(glbRaw.b.mul(1.8)))
     .mul(smoothstep(float(0.04), float(0.16), glbRaw.g))
-    .mul(float(1.0).sub(mossHint));
+    .mul(float(1.0).sub(bakedGreenMask));
 
-  // Trellis Skull_Island.glb's baked baseColor PNG is tuned for 4x intensity-10 viewer lights
-  // (median sRGB ~16/255 = linear ~0.006 vs Poly Haven rock ~0.055, forest ~0.103, grass ~0.230).
-  // Luminance-preserving scalar gain lifts shadows into Poly Haven PBR parity while preserving
-  // 100% of every pixel's exact RGB chromaticity (emerald moss, basalt cliff, weathered bone, amber).
-  const parityGain = mix(float(4.2), float(1.35), smoothstep(float(0.005), float(0.11), rawLum));
+  // Pure scalar luminance lift (zero RGB ratio change — native GLB hues untouched):
+  // restrained so dark forest & cliffs remain deep stormy pine-moss/basalt even mid-lightning.
+  const parityGain = mix(float(2.15), float(1.15), smoothstep(float(0.006), float(0.11), rawLum));
 
-  // Non-destructive Poly Haven PBR roughness reuse (ARM .g only — NEVER overwrites GLB color!)
-  // Lean 3-tap triplanar rock ARM lookup (Intel UHD friendly!)
+  // Non-destructive Poly Haven PBR roughness reuse ONLY (ARM .g channel — NEVER alters GLB color!)
   const phRockArmG = pbrLayers?.rock?.arm
     ? texture(pbrLayers.rock.arm, uvZY).g.mul(wX)
         .add(texture(pbrLayers.rock.arm, uvXZ).g.mul(wY))
         .add(texture(pbrLayers.rock.arm, uvXY).g.mul(wZ))
-    : float(0.68);
+    : float(0.72);
   const phMossArmG = pbrLayers?.grass?.arm
     ? texture(pbrLayers.grass.arm, uvXZ).g
-    : float(0.76);
+    : float(0.82);
 
-  // Narrow height/wave-aware wetness band right along the lapping surf (gentle 0.80 darken, NOT muddy gray!)
+  // Narrow height/wave-aware wetness band right along the lapping surf (gentle 0.80 darken)
   const wetNoise = mx_noise_float(positionWorld.xz.mul(0.11).add(vec2(uniforms.uTime.mul(0.08), float(0.0)))).mul(1.2);
   const wetLineY = uniforms.uWaveSurge.add(wetNoise).add(3.6);
   const wetBand = float(1.0).sub(smoothstep(wetLineY.sub(3.0), wetLineY.add(3.6), positionWorld.y));
+
   const albedo = glbRaw.mul(parityGain).mul(mix(float(1.0), float(0.80), wetBand));
 
-  // Rain-slick dielectric roughness parity with world.js terrainMat (rockR, mossR, wet surf 0.22)
-  const rockRough = clamp(phRockArmG.mul(0.74), float(0.42), float(0.80));
-  const mossRough = clamp(phMossArmG.mul(0.84), float(0.54), float(0.88));
-  const dryRough = mix(rockRough, mossRough, mossHint);
-  const finalRough = clamp(mix(dryRough, float(0.22), wetBand.mul(0.85)), float(0.20), float(0.88));
+  // Matte storm-forest canopy & dark wet basalt dielectric roughness (never plastic/neon!)
+  const rockRough = clamp(phRockArmG.mul(0.78), float(0.46), float(0.84));
+  const foliageRough = clamp(phMossArmG.mul(0.95), float(0.68), float(0.92));
+  const dryRough = mix(rockRough, foliageRough, bakedGreenMask);
+  const finalRough = clamp(mix(dryRough, float(0.24), wetBand.mul(0.85)), float(0.22), float(0.92));
 
-  // Subtle world-space micro-normal relief (catches moonlight & mouth fire without altering native albedo)
-  const nScale = float(0.28);
+  // Lean world-space micro-normal relief (3 noise taps — preserves rock crags without altering albedo)
+  const nScale = float(0.26);
   const nC = mx_noise_float(positionWorld.xz.mul(nScale).add(vec2(positionWorld.y.mul(0.19), float(0.0))));
   const nX = mx_noise_float(positionWorld.xz.mul(nScale).add(vec2(positionWorld.y.mul(0.19).add(0.22), float(0.0)))).sub(nC);
   const nZ = mx_noise_float(positionWorld.xz.mul(nScale).add(vec2(positionWorld.y.mul(0.19), float(0.22)))).sub(nC);
   const bumpAmp = mix(float(0.42), float(0.16), wetBand.mul(0.8));
   const perturbedWorldN = normalize(normalWorldGeometry.add(vec3(nX, float(0.0), nZ).mul(bumpAmp)));
 
-  // ── Tight Deep-Recessed Dual Eye Socket & Mouth Cavern Amber Lantern Accent (ZERO Orb Blobs!) ──
-  const eyeAmberCol = color(0xff8e24);
-  const deepEmberCol = color(0xb83006);
-  const mouthAmberCol = color(0xff841e);
+  // ── Restrained Deep-Recessed Dual Eye Socket & Mouth Cavern Ember Accent (ZERO Glare / Bloom Halo!) ──
+  const eyeAmberCol = color(0xc95a12);
+  const deepEmberCol = color(0x6e1a04);
+  const mouthAmberCol = color(0xd15d14);
 
-  // Strictly hugs the deep inner back-wall of each eye socket so upper brow & outer rims stay hauntingly black!
+  // Strictly hugs the deep inner back-wall of each eye socket so orbital rims & brow stay dark stone.
   const eyeMaskFromPoint = (backPos, openPos, emberPos, pulse) => {
     const dBack = length(positionWorld.sub(backPos));
     const dEmber = length(positionWorld.sub(emberPos));
-    // Hard depth cutoff well behind orbital lip (backPos.z ≈ -238.4, open lip ≈ -224.1)
-    const recessedGate = float(1.0).sub(smoothstep(backPos.z.add(4.0), backPos.z.add(9.5), positionWorld.z));
+    // Hard depth cutoff deep behind orbital lip (backPos.z ≈ -238.4, open lip ≈ -224.1)
+    const recessedGate = float(1.0).sub(smoothstep(backPos.z.add(2.5), backPos.z.add(7.0), positionWorld.z));
     const dx = abs(positionWorld.x.sub(backPos.x));
     const dy = abs(positionWorld.y.sub(backPos.y));
-    const pocketEnv = float(1.0).sub(smoothstep(float(5.5), float(11.5), dx))
-      .mul(float(1.0).sub(smoothstep(float(5.0), float(11.0), dy)));
-    const backBounce = exp(dBack.mul(dBack).negate().mul(0.042)).mul(recessedGate).mul(pocketEnv);
-    const emberCore = exp(dEmber.mul(dEmber).negate().mul(0.068)).mul(recessedGate).mul(pocketEnv);
-    const glowMix = mix(deepEmberCol, eyeAmberCol, clamp(emberCore.mul(1.6).add(backBounce.mul(0.55)), float(0.0), float(1.0)));
-    return glowMix.mul(backBounce.mul(1.25).add(emberCore.mul(1.45))).mul(pulse);
+    const pocketEnv = float(1.0).sub(smoothstep(float(4.5), float(9.5), dx))
+      .mul(float(1.0).sub(smoothstep(float(4.0), float(8.8), dy)));
+    const backBounce = exp(dBack.mul(dBack).negate().mul(0.055)).mul(recessedGate).mul(pocketEnv);
+    const emberCore = exp(dEmber.mul(dEmber).negate().mul(0.088)).mul(recessedGate).mul(pocketEnv);
+    const glowMix = mix(deepEmberCol, eyeAmberCol, clamp(emberCore.mul(1.3).add(backBounce.mul(0.45)), float(0.0), float(1.0)));
+    return glowMix.mul(backBounce.mul(0.40).add(emberCore.mul(0.48))).mul(pulse);
   };
 
   const eyeGlowL = eyeMaskFromPoint(uniforms.uEyeBackL, uniforms.uEyeOpenL, uniforms.uEyeEmberL, uniforms.uPulseL);
   const eyeGlowR = eyeMaskFromPoint(uniforms.uEyeBackR, uniforms.uEyeOpenR, uniforms.uEyeEmberR, uniforms.uPulseR);
 
-  // Mouth / Jaw Cavern: deep recessed firelight + warm upward kiss on teeth undersides
+  // Mouth / Jaw Cavern: faint buried ember bounce with clamped inner spill (rock teeth stay dark & moody)
   const dMouthFlame = length(positionWorld.sub(uniforms.uMouthFlame));
   const dMouthCore = length(positionWorld.sub(uniforms.uMouthCore));
   const dMouthBack = length(positionWorld.sub(uniforms.uMouthBack));
   const dMouthSpill = length(positionWorld.sub(uniforms.uMouthSpill));
-  const mouthLateral = float(1.0).sub(smoothstep(float(12.0), float(25.0), abs(positionWorld.x.sub(uniforms.uMouthCore.x))));
-  const mouthHeight = float(1.0).sub(smoothstep(float(20.0), float(33.0), positionWorld.y));
-  const mouthDepthGate = float(1.0).sub(smoothstep(float(-228.0), float(-215.0), positionWorld.z));
+  const mouthLateral = float(1.0).sub(smoothstep(float(10.0), float(21.0), abs(positionWorld.x.sub(uniforms.uMouthCore.x))));
+  const mouthHeight = float(1.0).sub(smoothstep(float(16.0), float(28.0), positionWorld.y));
+  const mouthDepthGate = float(1.0).sub(smoothstep(float(-234.0), float(-221.0), positionWorld.z));
 
-  const flameBounce = exp(dMouthFlame.mul(dMouthFlame).negate().mul(0.015)).mul(mouthLateral).mul(mouthHeight);
-  const coreBounce = exp(dMouthCore.mul(dMouthCore).negate().mul(0.0032)).mul(mouthLateral).mul(mouthHeight).mul(mouthDepthGate);
-  const backWallBounce = exp(dMouthBack.mul(dMouthBack).negate().mul(0.0024)).mul(mouthLateral).mul(mouthHeight);
+  const flameBounce = exp(dMouthFlame.mul(dMouthFlame).negate().mul(0.022)).mul(mouthLateral).mul(mouthHeight);
+  const coreBounce = exp(dMouthCore.mul(dMouthCore).negate().mul(0.0052)).mul(mouthLateral).mul(mouthHeight).mul(mouthDepthGate);
+  const backWallBounce = exp(dMouthBack.mul(dMouthBack).negate().mul(0.0038)).mul(mouthLateral).mul(mouthHeight);
   const toothUnderside = float(1.0).sub(smoothstep(float(-0.55), float(0.25), normalWorldGeometry.y));
-  const spillGlow = exp(dMouthSpill.mul(dMouthSpill).negate().mul(0.0026))
+  const spillGlow = exp(dMouthSpill.mul(dMouthSpill).negate().mul(0.0046))
     .mul(mouthLateral)
-    .mul(smoothstep(float(2.0), float(12.0), positionWorld.y))
-    .mul(float(1.0).sub(smoothstep(float(29.0), float(39.0), positionWorld.y)))
-    .mul(mix(float(0.25), float(1.0), toothUnderside));
+    .mul(smoothstep(float(2.0), float(10.0), positionWorld.y))
+    .mul(float(1.0).sub(smoothstep(float(24.0), float(34.0), positionWorld.y)))
+    .mul(mix(float(0.18), float(1.0), toothUnderside));
 
-  const mouthEmissive = mix(deepEmberCol, mouthAmberCol, clamp(flameBounce.mul(1.3).add(coreBounce.mul(0.65)), float(0.0), float(1.0)))
-    .mul(flameBounce.mul(1.75).add(coreBounce.mul(0.88)).add(backWallBounce.mul(0.60)).add(spillGlow.mul(0.42)))
+  const mouthEmissive = mix(deepEmberCol, mouthAmberCol, clamp(flameBounce.mul(1.15).add(coreBounce.mul(0.55)), float(0.0), float(1.0)))
+    .mul(flameBounce.mul(0.62).add(coreBounce.mul(0.28)).add(backWallBounce.mul(0.18)).add(spillGlow.mul(0.12)))
     .mul(uniforms.uPulseMouth);
 
-  // Subtle continuation of GLB's native baked ember spots (zero flat grey rimGlow wash!)
-  const existingAmberEmissive = eyeAmberCol.mul(bakedAmber.mul(0.85)).mul(uniforms.uPulseMouth);
+  // Subtle continuation of GLB's native baked ember spots (strictly below bloom threshold 1.05!)
+  const existingAmberEmissive = eyeAmberCol.mul(bakedAmber.mul(0.35)).mul(uniforms.uPulseMouth);
 
   const totalEmissive = min(
     eyeGlowL.add(eyeGlowR).add(mouthEmissive).add(existingAmberEmissive),
-    vec3(2.15, 1.35, 0.72)
+    vec3(0.78, 0.42, 0.16)
   );
 
   mat.colorNode = albedo;
@@ -410,6 +412,29 @@ function createSkullIslandMaterial(baseMap, pbrLayers, uniforms) {
   mat.metalnessNode = float(0.03);
   mat.normalNode = transformNormalToView(perturbedWorldN);
   mat.emissiveNode = totalEmissive;
+
+  // Island-local atmospheric haze balance: keep waterline (y <= 10 m) & far horizon (>= 560 m)
+  // at 100% scene FogExp2 for a pixel-identical Ocean FFT shoreline seam, keep skull face
+  // crisp & moody (0.58x), and preserve brooding storm haze across the dark cliffs/forest (0.82x).
+  mat.setupFog = (builder, outputNode) => {
+    if (!builder?.fogNode) return outputNode;
+    const camDist = length(cameraPosition.sub(positionWorld));
+    const fogD = camDist.mul(uniforms.uFogDensity);
+    const baseFog = float(1.0).sub(exp(fogD.mul(fogD).negate()));
+    const heightClear = smoothstep(float(10.0), float(28.0), positionWorld.y);
+    const farRestore = smoothstep(float(320.0), float(560.0), camDist);
+    const skullFaceClear = float(1.0).sub(smoothstep(float(18.0), float(36.0), abs(positionWorld.x.sub(SKULL_ISLAND_CENTER.x))))
+      .mul(smoothstep(float(-260.0), float(-224.0), positionWorld.z))
+      .mul(smoothstep(float(14.0), float(26.0), positionWorld.y))
+      .mul(float(1.0).sub(smoothstep(float(72.0), float(92.0), positionWorld.y)));
+    const hazeFactor = mix(
+      mix(float(1.0), float(0.82), heightClear.mul(float(1.0).sub(farRestore))),
+      float(0.58),
+      skullFaceClear.mul(float(1.0).sub(farRestore))
+    );
+    const fogAmt = clamp(baseFog.mul(hazeFactor), float(0.0), float(1.0));
+    return vec4(mix(outputNode.rgb, uniforms.uFogColor, fogAmt), outputNode.a);
+  };
 
   return mat;
 }
@@ -536,7 +561,7 @@ function createMultiScaleIslandMist(parent, centerX, centerZ, mouthWorld, uTime,
     speedX: 0.042,
     speedY: 0.012,
     noiseFreq: 0.032,
-    warmGain: 1.1,
+    warmGain: 0.42,
     faceClearance: false,
     nearCamFadeMin: 8.0,
     nearCamFadeMax: 30.0,
@@ -567,7 +592,7 @@ function createMultiScaleIslandMist(parent, centerX, centerZ, mouthWorld, uTime,
     speedX: 0.028,
     speedY: 0.008,
     noiseFreq: 0.020,
-    warmGain: 0.25,
+    warmGain: 0.10,
     faceClearance: true,
     nearCamFadeMin: 20.0,
     nearCamFadeMax: 60.0,
@@ -694,6 +719,8 @@ export async function createSkullIsland(scene, gltfLoader, pbrLayers) {
     uPulseL: uniform(1.0),
     uPulseR: uniform(1.0),
     uPulseMouth: uniform(1.0),
+    uFogColor: uniform(new THREE.Color(0x1e2731)),
+    uFogDensity: uniform(0.0033),
     uEyeBackL: uniform(eyeBackL),
     uEyeOpenL: uniform(eyeOpenL),
     uEyeEmberL: uniform(eyeEmberL),
@@ -715,20 +742,20 @@ export async function createSkullIsland(scene, gltfLoader, pbrLayers) {
   }
   rootGroup.add(modelRoot);
 
-  // NO flat orange oval planes over the eye sockets — sockets stay deep black with tight inner-wall glow!
-  // Only one compact low haze tucked DEEP inside the mouth cavern behind the rock pillar.
-  const mouthHazePos = mouthCore.clone().lerp(mouthBack, 0.25);
-  createRecessedGlowHaze(rootGroup, mouthHazePos, 15.0, 14.0, 0xff7b1a, 0.16, uniforms.uTime, uniforms.uPulseMouth, 8.9, 1);
+  // NO flat orange oval planes over the eye sockets — sockets stay deep black with faint buried ember!
+  // Only one faint compact haze tucked DEEP inside the mouth cavern behind the rock pillar.
+  const mouthHazePos = mouthCore.clone().lerp(mouthBack, 0.28);
+  createRecessedGlowHaze(rootGroup, mouthHazePos, 12.0, 10.5, 0xb84a10, 0.07, uniforms.uTime, uniforms.uPulseMouth, 8.9, 1);
 
   // Capped warm amber PointLights (3 total, castShadow = false -> zero shadow-map overhead!)
-  // Positioned deep inside sockets so outer brow & cheeks remain crisp dark stone (zero orange washout!)
-  const eyeLightL = new THREE.PointLight(0xff8e26, 115, 38, 1.85);
-  eyeLightL.position.copy(eyeBackL).lerp(eyeOpenL, 0.24);
-  const eyeLightR = new THREE.PointLight(0xff8e26, 115, 38, 1.85);
-  eyeLightR.position.copy(eyeBackR).lerp(eyeOpenR, 0.24);
-  const mouthLight = new THREE.PointLight(0xff7f1e, 390, 102, 1.45);
-  mouthLight.position.copy(mouthCore).lerp(mouthSpill, 0.42);
-  mouthLight.position.y = Math.max(10.5, mouthLight.position.y);
+  // Buried deep inside cavities with restrained range/intensity so rims, teeth & rocks stay moody dark.
+  const eyeLightL = new THREE.PointLight(0xc95a12, 38, 26, 2.0);
+  eyeLightL.position.copy(eyeBackL).lerp(eyeOpenL, 0.14);
+  const eyeLightR = new THREE.PointLight(0xc95a12, 38, 26, 2.0);
+  eyeLightR.position.copy(eyeBackR).lerp(eyeOpenR, 0.14);
+  const mouthLight = new THREE.PointLight(0xd15d14, 145, 68, 1.75);
+  mouthLight.position.copy(mouthCore).lerp(mouthSpill, 0.28);
+  mouthLight.position.y = Math.max(10.0, mouthLight.position.y);
   rootGroup.add(eyeLightL, eyeLightR, mouthLight);
 
   // Multi-scale depth-faded mist (3 tiers)
@@ -752,11 +779,11 @@ export async function createSkullIsland(scene, gltfLoader, pbrLayers) {
     new THREE.Vector3(mouthSpill.x, 12.5, mouthSpill.z + 6.0),
   ];
   const oceanLightColors = [
-    new THREE.Color(0xff922a),
-    new THREE.Color(0xff922a),
-    new THREE.Color(0xff8020),
+    new THREE.Color(0xc95a12),
+    new THREE.Color(0xc95a12),
+    new THREE.Color(0xd15d14),
   ];
-  const oceanLightIntensities = [12.0, 12.0, 26.0];
+  const oceanLightIntensities = [3.5, 3.5, 9.5];
 
   const stats = {
     meshCount: meshes.length,
@@ -797,13 +824,18 @@ export async function createSkullIsland(scene, gltfLoader, pbrLayers) {
       uniforms.uPulseR.value = pR;
       uniforms.uPulseMouth.value = pM;
 
-      eyeLightL.intensity = 115 * pL;
-      eyeLightR.intensity = 115 * pR;
-      mouthLight.intensity = 390 * pM;
+      // Sync live scene FogExp2 (handles lightning flashes & spyglass fog attenuation automatically)
+      const sceneFog = rootGroup.parent?.parent?.fog || rootGroup.parent?.fog || null;
+      if (sceneFog?.color) uniforms.uFogColor.value.copy(sceneFog.color);
+      if (typeof sceneFog?.density === 'number') uniforms.uFogDensity.value = sceneFog.density;
 
-      oceanLightIntensities[0] = 12.0 * pL;
-      oceanLightIntensities[1] = 12.0 * pR;
-      oceanLightIntensities[2] = 28.0 * pM;
+      eyeLightL.intensity = 38 * pL;
+      eyeLightR.intensity = 38 * pR;
+      mouthLight.intensity = 145 * pM;
+
+      oceanLightIntensities[0] = 3.5 * pL;
+      oceanLightIntensities[1] = 3.5 * pR;
+      oceanLightIntensities[2] = 9.5 * pM;
     },
   };
 }
