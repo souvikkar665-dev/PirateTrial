@@ -426,6 +426,9 @@ async function init() {
   ship.setCollisionResolver(null);
   ocean.setObstacles(world.getOceanObstacles());
   ocean.setHarborLamps(world.getHarborLampPositions());
+  if (ocean.setSkullIslandHooks && world.getSkullIslandOceanHooks) {
+    ocean.setSkullIslandHooks(world.getSkullIslandOceanHooks());
+  }
   const seaChart = createSeaChart(world.landGrid, HARBOR_DOCK_POS);
 
   // Solid capsule-vs-land + capsule-vs-capsule collision manager with brief camera shake,
@@ -783,6 +786,7 @@ async function init() {
     const lightningPos = storm.getLightningPosition();
 
     env.update(elapsedTime, lightning, motion.position, lightningPos);
+    if (world.setLightning) world.setLightning(lightning);
     ocean.update(
       elapsedTime,
       lightning,

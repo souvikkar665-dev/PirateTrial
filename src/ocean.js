@@ -669,6 +669,24 @@ export function createOcean(sunDirection, options = {}) {
   );
   const uDockRect = uniform(new THREE.Vector4(0, -184, 3.6, 28.0));
 
+  // Optional exact crescent coastline SDF + warm amber eye/mouth reflection cues for Skull Island
+  const defaultSkullShoreTex = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+  defaultSkullShoreTex.wrapS = THREE.ClampToEdgeWrapping;
+  defaultSkullShoreTex.wrapT = THREE.ClampToEdgeWrapping;
+  defaultSkullShoreTex.magFilter = THREE.LinearFilter;
+  defaultSkullShoreTex.minFilter = THREE.LinearFilter;
+  defaultSkullShoreTex.generateMipmaps = false;
+  defaultSkullShoreTex.needsUpdate = true;
+
+  let skullShoreTex = defaultSkullShoreTex;
+  let skullLightRefs = null;
+  const uSkullBounds = uniform(new THREE.Vector4(0, -270, 112, 42));
+  const uSkullShoreActive = uniform(0);
+  const uSkullLightActive = uniform(0);
+  const uSkullLightPos = Array.from({ length: 3 }, () => uniform(new THREE.Vector3(0, -1000, 0)));
+  const uSkullLightCol = Array.from({ length: 3 }, () => uniform(new THREE.Color(0xff8c24)));
+  const uSkullLightInt = Array.from({ length: 3 }, () => uniform(0));
+
   // Hull ellipses for contact foam around player + up to 6 enemy warships:
   // pos=(x, z, halfBeam, halfLen), dir=(fwdX, fwdZ, rightX, rightZ)
   const uHullPos = Array.from({ length: MAX_HULLS }, () =>
@@ -816,6 +834,17 @@ export function createOcean(sunDirection, options = {}) {
       const dockSDF = length(max(dDockXZ, vec2(0.0))).add(min(max(dDockXZ.x, dDockXZ.y), float(0.0)));
       minShoreDist = min(minShoreDist, dockSDF);
 
+      // Exact Skull Island crescent shoreline SDF (sampled unconditionally for WGSL uniform control flow)
+      const skullUV = positionWorld.xz.sub(uSkullBounds.xy).div(uSkullBounds.z.mul(2.0)).add(0.5);
+      const inSkullBox = skullUV.x.greaterThan(float(0.01))
+        .and(skullUV.x.lessThan(float(0.99)))
+        .and(skullUV.y.greaterThan(float(0.01)))
+        .and(skullUV.y.lessThan(float(0.99)))
+        .and(uSkullShoreActive.greaterThan(float(0.5)));
+      const skullShoreEnc = texture(skullShoreTex, clamp(skullUV, vec2(0.0), vec2(1.0))).r;
+      const skullShoreDist = skullShoreEnc.sub(0.5).mul(2.0).mul(uSkullBounds.w);
+      minShoreDist = min(minShoreDist, inSkullBox.select(skullShoreDist, float(999.0)));
+
       // Subtle coastal see-through hint strictly in shallows near island beaches (< 14 m)
       const shallowFactor = float(1.0).sub(smoothstep(float(-2.0), float(14.0), minShoreDist));
       waterBody = mix(waterBody, shallowTint, shallowFactor.mul(0.58));
@@ -852,6 +881,16 @@ export function createOcean(sunDirection, options = {}) {
         const sp = ggxSpecular(N, V, hDir, clamp(specRough.mul(0.96), float(0.085), float(0.34)));
         const lampIntensity = i === 0 ? float(18.0) : float(8.5);
         directLight = directLight.add(color(0xffaa44).mul(sp).mul(att).mul(lampIntensity).mul(active));
+      }
+
+      // 5. Skull Island warm amber dual-eye & mouth cavern reflection cues onto cove & harbor waves
+      for (let i = 0; i < 3; i++) {
+        const toS = uSkullLightPos[i].sub(positionWorld);
+        const dS = length(toS);
+        const sDir = toS.div(max(dS, float(0.01)));
+        const att = float(1.0).div(float(1.0).add(dS.mul(dS).mul(i === 2 ? 0.0014 : 0.0022)));
+        const sp = ggxSpecular(N, V, sDir, clamp(specRough.mul(1.05), float(0.11), float(0.38)));
+        directLight = directLight.add(uSkullLightCol[i].mul(sp).mul(att).mul(uSkullLightInt[i]).mul(uSkullLightActive));
       }
 
       // Combine Fresnel sky reflection + transmitted dark water body + direct GGX lights (ONE physical path)
@@ -1020,6 +1059,38 @@ export function createOcean(sunDirection, options = {}) {
         else uHarborLamps[i].value.set(0, -1000, 0);
       }
     },
+    setSkullIslandHooks(hooks) {
+      if (!hooks) {
+        uSkullShoreActive.value = 0;
+        uSkullLightActive.value = 0;
+        skullLightRefs = null;
+        return;
+      }
+      if (hooks.shoreTex && hooks.bounds) {
+        skullShoreTex = hooks.shoreTex;
+        uSkullBounds.value.set(
+          hooks.bounds.centerX,
+          hooks.bounds.centerZ,
+          hooks.bounds.halfSpan,
+          hooks.bounds.distRange
+        );
+        uSkullShoreActive.value = 1;
+        // Rebuild material once so the new DataTexture is bound cleanly into the WGSL node graph
+        const oldMat = material;
+        material = buildOceanMaterial(fft, isOptimized);
+        mesh.material = material;
+        oldMat.dispose();
+      }
+      if (hooks.lightPositions && hooks.lightPositions.length >= 3) {
+        skullLightRefs = hooks;
+        uSkullLightActive.value = 1;
+        for (let i = 0; i < 3; i++) {
+          uSkullLightPos[i].value.copy(hooks.lightPositions[i]);
+          if (hooks.lightColors?.[i]) uSkullLightCol[i].value.copy(hooks.lightColors[i]);
+          uSkullLightInt[i].value = hooks.lightIntensities?.[i] ?? 0;
+        }
+      }
+    },
     async setFFTResolution(newSize, renderer) {
       const target = newSize === 128 ? 128 : 256;
       if (target === fft.resolution) return;
@@ -1135,6 +1206,11 @@ export function createOcean(sunDirection, options = {}) {
       if (lanternColors && lanternColors.length > 0) {
         for (let i = 0; i < 3; i++) {
           uLanternCol[i].value.setHex(lanternColors[i % lanternColors.length]);
+        }
+      }
+      if (skullLightRefs?.lightIntensities) {
+        for (let i = 0; i < 3; i++) {
+          uSkullLightInt[i].value = skullLightRefs.lightIntensities[i] ?? 0;
         }
       }
     },

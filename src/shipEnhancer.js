@@ -29,17 +29,6 @@ import { safeLoadAsset, createFallbackShipGltf } from './safeLoad.js';
 import { extractHullShape } from './hullMask.js';
 
 const _gltfCache = new Map();
-let _loader = null;
-
-function getLoader() {
-  if (!_loader) {
-    _loader = new GLTFLoader();
-    const draco = new DRACOLoader();
-    draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-    _loader.setDRACOLoader(draco);
-  }
-  return _loader;
-}
 
 async function loadRawGltf(url) {
   const encodedUrl = encodeURI(url);
@@ -47,18 +36,45 @@ async function loadRawGltf(url) {
     return _gltfCache.get(encodedUrl);
   }
 
-  const p = safeLoadAsset(getLoader().loadAsync(encodedUrl), null, 35000, url).then(async (gltf) => {
-    if (gltf?.scene) return { gltf, usedFallback: false };
-    // Never cache failures — fall back gracefully to ./ship.glb, then procedural hull
-    _gltfCache.delete(encodedUrl);
-    if (url !== './ship.glb') {
-      console.error(`[shipEnhancer] FAILED to load ship GLB URL: ${url} (encoded: ${encodedUrl}) — falling back to ./ship.glb`);
-      const fb = await safeLoadAsset(getLoader().loadAsync('./ship.glb'), null, 35000, './ship.glb');
-      if (fb?.scene) return { gltf: fb, usedFallback: true };
+  // Each GLB gets an isolated GLTFLoader instance during loadRawGltf so concurrent
+  // loads can never share resourcePath or parser state, and cached scenes stay untouched.
+  const makeIsolatedLoader = () => {
+    const loader = new GLTFLoader();
+    const draco = new DRACOLoader();
+    draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+    loader.setDRACOLoader(draco);
+    return { loader, draco };
+  };
+
+  const p = (async () => {
+    const { loader, draco } = makeIsolatedLoader();
+    try {
+      const gltf = await safeLoadAsset(loader.loadAsync(encodedUrl), null, 90000, url);
+      if (gltf?.scene) return { gltf, usedFallback: false, url: encodedUrl };
+
+      // Retry ONCE via fetch + parse (recovers from transient main-thread stalls during shader compile)
+      try {
+        const res = await fetch(encodedUrl);
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          const basePath = encodedUrl.slice(0, encodedUrl.lastIndexOf('/') + 1);
+          const retryGltf = await new Promise((resolve, reject) =>
+            loader.parse(buf, basePath, resolve, reject)
+          );
+          if (retryGltf?.scene) return { gltf: retryGltf, usedFallback: false, url: encodedUrl };
+        }
+      } catch (retryErr) {
+        console.warn(`[shipEnhancer] Retry parse failed for ${url}:`, retryErr?.message || retryErr);
+      }
+
+      // Never cache failures AND NEVER bleed the tutorial ./ship.glb onto distinct fleet/enemy classes!
+      _gltfCache.delete(encodedUrl);
+      console.error(`[shipEnhancer] FAILED to load ship GLB URL: ${url} (encoded: ${encodedUrl}) — using isolated procedural fallback hull (no ./ship.glb bleed).`);
+      return { gltf: createFallbackShipGltf(), usedFallback: true, url: encodedUrl };
+    } finally {
+      draco.dispose();
     }
-    console.error(`[shipEnhancer] FAILED to load fallback ./ship.glb — using procedural hull`);
-    return { gltf: createFallbackShipGltf(), usedFallback: true };
-  });
+  })();
 
   _gltfCache.set(encodedUrl, p);
   return p;
@@ -419,11 +435,11 @@ function addSpatialWindAttributes(geometry, origMat) {
  */
 function createAAAShipMaterial(origMat, sailTheme, uWindTime, uShipSpeed, bowLocalDir, slabHideLocalY = null) {
   const baseMap = origMat?.map ?? null;
-  if (baseMap) {
+  if (baseMap && baseMap.colorSpace !== THREE.SRGBColorSpace) {
     baseMap.colorSpace = THREE.SRGBColorSpace;
     baseMap.needsUpdate = true;
   }
-  if (origMat?.emissiveMap) {
+  if (origMat?.emissiveMap && origMat.emissiveMap.colorSpace !== THREE.SRGBColorSpace) {
     origMat.emissiveMap.colorSpace = THREE.SRGBColorSpace;
     origMat.emissiveMap.needsUpdate = true;
   }
@@ -464,10 +480,14 @@ function createAAAShipMaterial(origMat, sailTheme, uWindTime, uShipSpeed, bowLoc
   const minC = clamp(min(min(rawTex.r, rawTex.g), rawTex.b), 0.0, 1.0);
   const sat = maxC.sub(minC).div(max(maxC, float(0.001)));
 
-  // Detect bright low-saturation white/cream AI sails cleanly
-  const isSail = smoothstep(float(0.36), float(0.62), lum).mul(
+  // Detect bright low-saturation white/cream sails AND saturated crimson/burgundy pirate sails
+  // so red-sailed cutters/gun-brigs get matte damp canvas instead of glossy timber reflections!
+  const isPaleSail = smoothstep(float(0.36), float(0.62), lum).mul(
     float(1.0).sub(smoothstep(float(0.20), float(0.42), sat))
   );
+  const isCrimsonSail = smoothstep(float(0.05), float(0.18), rawTex.r)
+    .mul(smoothstep(float(0.03), float(0.10), rawTex.r.sub(max(rawTex.g, rawTex.b).mul(1.20))));
+  const isSail = max(isPaleSail, isCrimsonSail);
 
   // Triplanar weights in object/world space for seamless wood planks & woven cloth across curved hulls
   const absN = abs(normalLocal);
@@ -735,8 +755,9 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   });
 
   // Now compute orientation, bowLocalDir, and scale strictly from non-slab bounds!
+  // Never inherit an archetype's hardcoded rotationOffsetY onto a fallback hull!
   modelRoot.updateMatrixWorld(true);
-  const rotY = detectForwardRotationY(modelRoot, shipDef.rotationOffsetY);
+  const rotY = detectForwardRotationY(modelRoot, usedFallback ? null : shipDef.rotationOffsetY);
   const bowLocalDir = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), -rotY).normalize();
 
   for (const job of pendingMaterialJobs) {
@@ -825,6 +846,7 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     capsule: hullShape.capsule,
     hullMask: hullShape.hullMask,
     clippedPedestal,
+    usedFallback,
     seatOffsetY: modelRoot.userData.seatOffsetY,
     hullHeight: modelRoot.userData.hullHeight,
     dimensions: {

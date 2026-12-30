@@ -28,6 +28,12 @@ import { spawnOceanSplash } from './splash.js';
 import { HARBOR_DOCK_POS, HARBOR_SAFE_RADIUS } from './gameState.js';
 import { buildLandCollisionGrid } from './collision.js';
 import {
+  createSkullIsland,
+  SKULL_ISLAND_CENTER,
+  SKULL_TARGET_WIDTH_X,
+  SKULL_TARGET_HEIGHT_Y,
+} from './skullIsland.js';
+import {
   safeLoadAsset,
   runWithConcurrency,
   createSolidDataTexture,
@@ -798,13 +804,14 @@ export async function createWorld(scene, gameState, hooks = {}) {
   if (islandBarkTex) islandBarkTex.colorSpace = THREE.SRGBColorSpace;
   if (jacarandaBarkTex) jacarandaBarkTex.colorSpace = THREE.SRGBColorSpace;
 
-  const terrainMat = createFiveLayerTerrainMaterial({
+  const terrainLayers = {
     sand: { diff: prepTilingTex(sandDiff, true), arm: prepTilingTex(sandArm, false), nor: prepTilingTex(sandNor, false, true) },
     rock: { diff: prepTilingTex(rockDiff, true), arm: prepTilingTex(rockArm, false), nor: prepTilingTex(rockNor, false, true) },
     mud: { diff: prepTilingTex(mudDiff, true), arm: prepTilingTex(mudArm, false), nor: prepTilingTex(mudNor, false, true) },
     forest: { diff: prepTilingTex(forestDiff, true), arm: prepTilingTex(forestArm, false), nor: prepTilingTex(forestNor, false, true) },
     grass: { diff: prepTilingTex(grassDiff, true), arm: prepTilingTex(grassArm, false), nor: prepTilingTex(grassNor, false, true) },
-  });
+  };
+  const terrainMat = createFiveLayerTerrainMaterial(terrainLayers);
 
   const findOrigMat = (gltf) => {
     if (!gltf?.scene) return null;
@@ -865,14 +872,38 @@ export async function createWorld(scene, gameState, hooks = {}) {
   const mossPatchGeos = [];
   if (mossGltf?.scene) mossGltf.scene.traverse((o) => { if (o.isMesh && mossPatchGeos.length < 3) mossPatchGeos.push(bakeCenteredGeometry(o, true)); });
 
-  // ── 5 High-Res 160x160 Ridged Mountain Islands ──
+  // ── Mount Trellis 3D Skull Island GLB as Hero Replacement for the Dockyard Island ──
+  if (hooks.onProgress) hooks.onProgress('AWAKENING SKULL ISLAND...');
+  const skullIsland = await createSkullIsland(worldGroup, gltfLoader, terrainLayers);
+  const skullActive = !!skullIsland;
+
+  // ── 5 Islands (Hero Skull Island at Harbor + 4 Ridged Mountain Archipelago Islands) ──
   const islands = [
-    { name: 'HarborCoveIsland', x: 0, z: -252, radius: 68, height: 36, collisionRadius: 56, isHarbor: true, seed: 1.7 },
+    skullActive
+      ? {
+          name: 'HarborCoveIsland',
+          x: SKULL_ISLAND_CENTER.x,
+          z: SKULL_ISLAND_CENTER.z,
+          radius: SKULL_TARGET_WIDTH_X * 0.54,
+          height: SKULL_TARGET_HEIGHT_Y,
+          collisionRadius: 88,
+          isHarbor: true,
+          isSkullHero: true,
+          seed: 1.7,
+        }
+      : { name: 'HarborCoveIsland', x: 0, z: -252, radius: 68, height: 36, collisionRadius: 56, isHarbor: true, seed: 1.7 },
     { name: 'NorthEastBasaltIsle', x: 430, z: -410, radius: 64, height: 44, collisionRadius: 52, seed: 4.3 },
     { name: 'NorthWestTempestAtoll', x: -510, z: -360, radius: 72, height: 41, collisionRadius: 58, seed: 7.9 },
     { name: 'SouthEastCragIsle', x: 490, z: 390, radius: 60, height: 46, collisionRadius: 50, seed: 11.2 },
     { name: 'SouthWestStormReach', x: -640, z: 460, radius: 78, height: 50, collisionRadius: 65, seed: 15.6 },
   ];
+
+  const getWorldGroundHeight = (isl, wx, wz) => {
+    if (isl.isSkullHero && skullIsland) {
+      return skullIsland.spatial.sampleGroundHeight(wx, wz);
+    }
+    return getIslandGroundHeight(isl, wx, wz);
+  };
 
   const rockColliders = [];
   const rockShapes = [];
@@ -881,6 +912,8 @@ export async function createWorld(scene, gameState, hooks = {}) {
   const surfTex = createSurfMistTexture();
 
   for (const isl of islands) {
+    if (isl.isSkullHero && skullIsland) continue;
+
     const geo = createRidgedIslandGeometry(isl);
     const mesh = new THREE.Mesh(geo, terrainMat);
     mesh.position.set(isl.x, 0, isl.z);
@@ -917,6 +950,8 @@ export async function createWorld(scene, gameState, hooks = {}) {
   const mossRockBuckets = mossRockGeos.map(() => []);
 
   for (const isl of islands) {
+    if (isl.isSkullHero && skullIsland) continue;
+
     const cliffTarget = isl.isHarbor ? 9 : 8;
     for (let attempt = 0, placed = 0; attempt < cliffTarget * 6 && placed < cliffTarget; attempt++) {
       let ang;
@@ -1116,6 +1151,8 @@ export async function createWorld(scene, gameState, hooks = {}) {
   const mossPatchBuckets = mossPatchGeos.map(() => []);
 
   for (const isl of islands) {
+    if (isl.isSkullHero && skullIsland) continue;
+
     const clusters = [];
     for (let c = 0; c < 3; c++) {
       const ca = rand() * Math.PI * 2;
@@ -1526,11 +1563,11 @@ export async function createWorld(scene, gameState, hooks = {}) {
     };
   })();
 
-  // Built ONCE at loading from real island heightfields, cliff/boulder footprints, and pier rect
+  // Built ONCE at loading from real island heightfields, Skull Island crescent footprint, cliffs & pier rect
   const landGrid = buildLandCollisionGrid({
     islands,
     horizonMountains,
-    getGroundHeight: getIslandGroundHeight,
+    getGroundHeight: getWorldGroundHeight,
     rockShapes,
     dockRect: pierDockRect,
   });
@@ -1743,6 +1780,13 @@ export async function createWorld(scene, gameState, hooks = {}) {
     }
 
     for (const isl of islands) {
+      if (isl.isSkullHero && skullIsland) {
+        const skullY = skullIsland.spatial.sampleProjectileHeight(px, pz);
+        if (skullY > 0.2 && py <= skullY + 0.6) {
+          return { type: 'rock', pos: new THREE.Vector3(px, Math.max(py, Math.min(py + 2, skullY)), pz) };
+        }
+        continue;
+      }
       const lx = px - isl.x;
       const lz = pz - isl.z;
       if (lx * lx + lz * lz > (isl.radius * 1.28) ** 2) continue;
@@ -1799,9 +1843,12 @@ export async function createWorld(scene, gameState, hooks = {}) {
     return false;
   }
 
+  let latestLightning = 0;
+
   return {
     worldGroup,
     islands,
+    skullIsland,
     landGrid,
     queryLandSDF: landGrid.queryLandSDF,
     harborDockPos: HARBOR_DOCK_POS,
@@ -1810,14 +1857,20 @@ export async function createWorld(scene, gameState, hooks = {}) {
     checkEnvironmentHit,
     spawnSupplyCrateAt,
     checkBarrelHit,
+    setLightning: (strength = 0) => { latestLightning = strength; },
     getHarborLampPositions: () => harborLampWorldPositions,
+    getSkullIslandOceanHooks: () => (skullIsland ? skullIsland.getOceanHooks() : null),
     getOceanObstacles: () => ({
-      islands: islands.map((i) => ({ x: i.x, z: i.z, radius: i.radius * 0.92 })),
+      islands: islands.map((i) => ({
+        x: i.x,
+        z: i.z,
+        radius: i.isSkullHero && skullIsland ? -100 : i.radius * 0.92,
+      })),
       dockRect: {
-        x: harborGroup.position.x,
-        z: harborGroup.position.z + 2.0,
-        halfW: 3.6,
-        halfL: 28.0,
+        x: pierDockRect.x,
+        z: pierDockRect.z,
+        halfW: pierDockRect.halfW,
+        halfL: pierDockRect.halfL,
       },
     }),
     getDistanceToHarbor(pos) {
@@ -1825,6 +1878,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
     },
     update(dt, elapsedTime, shipPos, shipBeam = 8) {
       uWindTime.value = elapsedTime;
+      if (skullIsland) skullIsland.update(elapsedTime, latestLightning);
 
       const pulse = 0.85 + Math.sin(elapsedTime * 2.2) * 0.15;
       ringMat.opacity = 0.26 + pulse * 0.22;

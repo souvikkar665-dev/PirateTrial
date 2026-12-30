@@ -91,7 +91,11 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
     }),
     2
   );
-  console.log(`[enemies] Loaded ${visuals.length}/${SPAWN_MANIFEST.length} enemy warships.`);
+  const fallbackCount = visuals.filter((v) => v?.usedFallback).length;
+  console.log(
+    `[enemies] Loaded ${visuals.length}/${SPAWN_MANIFEST.length} enemy warships` +
+    (fallbackCount > 0 ? ` (${fallbackCount} fallback hull${fallbackCount === 1 ? '' : 's'})` : ' (all native GLBs isolated).')
+  );
 
   for (let i = 0; i < SPAWN_MANIFEST.length; i++) {
     const spec = SPAWN_MANIFEST[i];
