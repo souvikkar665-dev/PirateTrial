@@ -245,6 +245,7 @@ function createHorizonMountainRanges(scene, terrainMat) {
     m.position.set(mx, 0, mz);
     rangeGroup.add(m);
 
+    islDesc.mesh = m;
     mountainInfos.push(islDesc);
   }
 
@@ -973,6 +974,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
   const rockShapes = [];
   const treeColliders = [];
   const surfMistSprites = [];
+  const proceduralIslandMeshes = [];
   const surfTex = createSurfMistTexture();
 
   for (const isl of islands) {
@@ -984,6 +986,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
     mesh.receiveShadow = true;
     mesh.castShadow = false;
     worldGroup.add(mesh);
+    proceduralIslandMeshes.push({ isl, mesh });
 
     const foam = createShoreFoamRing(isl.radius * 0.96, isl.seed);
     foam.position.set(isl.x, 0.28, isl.z);
@@ -2055,6 +2058,17 @@ export async function createWorld(scene, gameState, hooks = {}) {
       crates: supplyCrates,
       barrels: powderBarrels,
       harbor: HARBOR_DOCK_POS,
+    }),
+    /** Read-only references for the 3D pirate scroll map miniatures (excludes crates & barrels). */
+    getMapSceneRefs: () => ({
+      islands,
+      proceduralIslandMeshes,
+      horizonMountains,
+      skullIsland,
+      terrainLayers,
+      harborDockPos: HARBOR_DOCK_POS,
+      harborSafeRadius: HARBOR_SAFE_RADIUS,
+      pierObjects: [mainPier, pierEnd].filter(Boolean),
     }),
     getSkullIslandOceanHooks: () => (skullIsland ? skullIsland.getOceanHooks() : null),
     getOceanObstacles: () => ({

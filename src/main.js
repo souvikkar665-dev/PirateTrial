@@ -18,6 +18,7 @@ import { createCollisionManager } from './collision.js';
 import { updateHullMaskSlot } from './hullMask.js';
 import { createSpyglass } from './spyglass.js';
 import { createSeaChart, applyPlayerHullSilhouette } from './seaChart.js';
+import { createScrollMap } from './scrollMap.js';
 
 const HULL_SVG_W = 260;
 
@@ -434,8 +435,13 @@ async function init() {
     HARBOR_DOCK_POS,
     world.getMapMarkers ? () => world.getMapMarkers() : null
   );
-  // Register Escape priority for expanded sea chart BEFORE targeting clears target lock
+  let scrollMap = null;
+  // Register Escape priority for 3D scroll map & expanded sea chart BEFORE targeting clears target lock
   onAction('escape', () => {
+    if (scrollMap?.isOpen?.()) {
+      scrollMap.close();
+      return true;
+    }
     if (seaChart.isOpen && seaChart.isOpen()) {
       seaChart.close();
       return true;
@@ -539,6 +545,7 @@ async function init() {
     getActiveEnemyBarInfo: (p) => (enemies ? enemies.getActiveEnemyBarInfo(p) : null),
     getReticleEnemies: (p) => (enemies ? enemies.getReticleEnemies(p) : []),
     getRadarBlips: () => (enemies ? enemies.getRadarBlips() : []),
+    getEnemiesList: () => (enemies ? enemies.enemies : null),
     applySplashDamage: (bp, r, d, t) => (enemies ? enemies.applySplashDamage(bp, r, d, t) : undefined),
     checkProjectileHit: (proj, t, d) => (enemies ? enemies.checkProjectileHit(proj, t, d) : false),
   };
@@ -654,6 +661,30 @@ async function init() {
     hitMarker.classList.toggle('is-kill', !!isKill);
   });
 
+  // 3D Pirate Scroll World Map (lazy-loads extracted 1K JPG PBR sets on first open; zero boot hit!)
+  scrollMap = createScrollMap({
+    scene,
+    camera,
+    world,
+    ocean,
+    ship,
+    enemiesProxy,
+    gameState,
+    audioCtx: storm.audioCtx,
+    masterCompressor: storm.masterCompressor,
+    getAudioState: () => ({ muted: false, volume: 1.0 }),
+    setOrbitEnabled: (flag) => { controls.enabled = !!flag; },
+    setCannonsLocked: (locked) => cannons.setLocked(locked),
+    onTravel: (x, z, heading, toastMsg) => {
+      const relOffset = camera.position.clone().sub(controls.target);
+      ship.teleportTo(x, z, heading);
+      controls.target.set(ship.position.x, ship.position.y + 6.5, ship.position.z);
+      camera.position.copy(controls.target).add(relOffset);
+      prevShipPos.copy(ship.position);
+      if (toastMsg) gameState.showToast(toastMsg, 'gold', 2.8);
+    },
+  });
+
   // Safe Harbor respawn if player Hull HP drops to 0
   const respawnAtHarbor = () => {
     const relOffset = camera.position.clone().sub(controls.target);
@@ -755,6 +786,7 @@ async function init() {
     world.update(delta, elapsedTime, ship.position, ship.dimensions.beam);
     dockyard.update(elapsedTime, ship.position);
     if (gameState.state.shipyardOpen && seaChart.isOpen?.()) seaChart.close();
+    if (gameState.state.shipyardOpen && scrollMap?.isOpen?.()) scrollMap.close();
 
     // Complete Tutorial automatically when player sails inside golden Harbor Dock ring
     if (gameState.state.mode === 'tutorial' && gameState.state.inSafeZone && !gameState.state.transitioning) {
@@ -786,6 +818,7 @@ async function init() {
     if (!spyglass.isControllingCamera()) {
       controls.update();
     }
+    if (scrollMap) scrollMap.update(delta, elapsedTime);
 
     // Update Top-Center AAA Enemy Boss Bar (with delayed ghost drain) + 3D-Projected Reticles
     targeting.update(delta, camera, ship.position);

@@ -1215,6 +1215,36 @@ export function createOcean(sunDirection, options = {}) {
       }
     },
     sampleHeight: sampleOceanHeight,
+    /** Read-only snapshot of live FFT textures, palette & uniforms (zero duplicated targets or passes). */
+    getReadOnlyFFTState: () => ({
+      dispTex0: fft?.dispTextures?.[0] || null,
+      dispTex1: fft?.dispTextures?.[1] || null,
+      slopeTex0: fft?.slopeTextures?.[0] || null,
+      slopeTex1: fft?.slopeTextures?.[1] || null,
+      foamTexA: fft?.foamTexA || null,
+      foamTexB: fft?.foamTexB || null,
+      uFoamPing: fft?.uFoamPing || null,
+      L0: FFT_CASCADES[0].length,
+      L1: FFT_CASCADES[1].length,
+      windSpeed: currentParams.windSpeed,
+      waveHeight: currentParams.waveHeight,
+      choppiness: currentParams.choppiness,
+      palette: {
+        deepHex: 0x030a0d,
+        midHex: 0x07151b,
+        shallowHex: 0x112a2c,
+        sssHex: 0x183d40,
+        foamAmbientHex: 0x6e8090,
+        foamBoltHex: 0xdceeff,
+      },
+      uTime,
+      uFoamGain,
+      uLightningBoost,
+      uFogColor,
+      skullShoreTex,
+      uSkullBounds,
+      uSkullShoreActive,
+    }),
   };
 
   return oceanAPI;

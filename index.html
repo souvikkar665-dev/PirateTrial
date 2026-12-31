@@ -92,7 +92,10 @@
     </div>
   </div>
 
-  <!-- ═══ ZONE C: TOP-RIGHT INTEGRATED CIRCULAR SEA CHART (Click/Tap to Expand) ═══ -->
+  <!-- ═══ ZONE C: TOP-RIGHT INTEGRATED CIRCULAR SEA CHART + 3D SCROLL MAP BUTTON ═══ -->
+  <button id="scroll-map-btn" class="scroll-map-btn" type="button" tabindex="0" aria-expanded="false" aria-label="World Map" title="World Map" data-label="World Map">
+    <img class="scroll-map-icon" src="./assets/hud/map-pin-icon.png" alt="" aria-hidden="true" draggable="false" />
+  </button>
   <div id="sea-chart-wrap" role="button" tabindex="0" aria-label="Expand Sea Chart" aria-expanded="false" title="Click to expand Sea Chart">
     <div class="chart-bronze-ring">
       <!-- Static inline SVG nautical bezel: beveled brass, scallops, rope groove, 72 degree ticks & rivets (zero SVG filters) -->
@@ -312,6 +315,12 @@
       </button>
     </div>
   </div>
+
+  <!-- ═══ 3D PIRATE SCROLL MAP MINIMAL OVERLAY HINT (visible ONLY while scroll map is open) ═══ -->
+  <div id="scroll-map-hud" class="scroll-map-hud" hidden aria-live="polite">
+    Tap <strong>Harbor Dock</strong> or any <strong>Island</strong> to sail &middot; <kbd>Esc</kbd> to close
+  </div>
+  <div id="scroll-map-hover" class="scroll-map-hover" hidden aria-hidden="true"></div>
 
   <!-- ═══ EXPANDED INTERACTIVE SEA CHART MODAL (zero backdrop-filter / blur) ═══ -->
   <div id="sea-chart-modal" hidden role="dialog" aria-modal="true" aria-label="Expanded Archipelago Sea Chart">
