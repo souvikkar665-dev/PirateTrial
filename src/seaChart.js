@@ -121,24 +121,246 @@ function populateChartBezel() {
   }
 }
 
-export function createSeaChart(landGrid, harborPos) {
+export function createSeaChart(landGrid, harborPos, getMarkers = null) {
+  const wrapEl = document.getElementById('sea-chart-wrap');
   const canvas = document.getElementById('sea-chart-canvas');
   const rimPointer = document.getElementById('chart-rim-pointer');
   const coordReadout = document.getElementById('chart-coord-label');
+  const modalEl = document.getElementById('sea-chart-modal');
+  const expandedCanvas = document.getElementById('sea-chart-expanded-canvas');
+  const modalCoord = document.getElementById('chart-modal-coord');
+  const modalCloseBtn = document.getElementById('chart-modal-close');
   if (!canvas) {
-    return { update() {}, dispose() {} };
+    return { update() {}, isOpen: () => false, close() {}, toggle() {}, dispose() {} };
   }
 
   const ctx = canvas.getContext('2d');
+  const eCtx = expandedCanvas ? expandedCanvas.getContext('2d') : null;
+  const EXP_SIZE = expandedCanvas ? expandedCanvas.width : 600;
+  const EXP_HALF = EXP_SIZE * 0.5;
   populateChartBezel();
   const bakedMap = bakeWorldMapCanvas(landGrid);
   const worldHalf = landGrid?.worldHalf || 920;
   const worldSpan = worldHalf * 2;
   const pxPerMeter = CHART_HALF / CHART_RANGE_M;
+  const expPxPerMeter = (EXP_HALF - 18) / worldHalf;
 
+  const ISLAND_LABELS = {
+    HarborCoveIsland: 'Skull Island',
+    NorthEastBasaltIsle: 'NE Basalt Isle',
+    NorthWestTempestAtoll: 'NW Tempest Atoll',
+    SouthEastCragIsle: 'SE Crag Isle',
+    SouthWestStormReach: 'SW Storm Reach',
+  };
+
+  let isOpen = false;
   let accum = REDRAW_INTERVAL_SEC; // draw immediately on first frame
   let lastRimTransform = '';
   let lastCoordText = '';
+  let lastPos = null;
+  let lastHeading = 0;
+  let lastEnemies = null;
+  let lastLocked = null;
+
+  function redrawExpanded(playerPos, playerHeading, enemyList, lockedEnemy) {
+    if (!eCtx) return;
+    eCtx.clearRect(0, 0, EXP_SIZE, EXP_SIZE);
+
+    const toEX = (wx) => EXP_HALF + wx * expPxPerMeter;
+    const toEY = (wz) => EXP_HALF + wz * expPxPerMeter;
+
+    // Cartographic grid & rhumb diagonals
+    eCtx.strokeStyle = 'rgba(208, 224, 228, 0.14)';
+    eCtx.lineWidth = 0.8;
+    eCtx.beginPath();
+    for (let w = -750; w <= 750; w += 250) {
+      const gx = toEX(w);
+      const gy = toEY(w);
+      eCtx.moveTo(gx, 0); eCtx.lineTo(gx, EXP_SIZE);
+      eCtx.moveTo(0, gy); eCtx.lineTo(EXP_SIZE, gy);
+    }
+    eCtx.stroke();
+
+    eCtx.strokeStyle = 'rgba(214, 228, 232, 0.08)';
+    eCtx.beginPath();
+    eCtx.moveTo(0, 0); eCtx.lineTo(EXP_SIZE, EXP_SIZE);
+    eCtx.moveTo(EXP_SIZE, 0); eCtx.lineTo(0, EXP_SIZE);
+    eCtx.stroke();
+
+    // Baked world islands & horizon ridges
+    if (bakedMap) {
+      const drawW = worldSpan * expPxPerMeter;
+      eCtx.drawImage(bakedMap, toEX(-worldHalf), toEY(-worldHalf), drawW, drawW);
+    }
+
+    const markers = getMarkers ? getMarkers() : null;
+
+    // Floating exploration / pickup markers (yellow/gold crates & red powder barrels)
+    if (markers) {
+      if (markers.crates) {
+        eCtx.fillStyle = '#f5c83b';
+        eCtx.strokeStyle = 'rgba(22, 14, 4, 0.9)';
+        eCtx.lineWidth = 0.9;
+        for (let i = 0; i < markers.crates.length; i++) {
+          const c = markers.crates[i];
+          if (!c || c.collected) continue;
+          const cx = toEX(c.x);
+          const cy = toEY(c.z);
+          eCtx.fillRect(cx - 2.8, cy - 2.8, 5.6, 5.6);
+          eCtx.strokeRect(cx - 2.8, cy - 2.8, 5.6, 5.6);
+        }
+      }
+      if (markers.barrels) {
+        eCtx.fillStyle = '#e63422';
+        eCtx.strokeStyle = 'rgba(32, 6, 4, 0.9)';
+        eCtx.lineWidth = 0.9;
+        for (let i = 0; i < markers.barrels.length; i++) {
+          const b = markers.barrels[i];
+          if (!b || !b.alive) continue;
+          const bx = toEX(b.x);
+          const by = toEY(b.z);
+          eCtx.beginPath();
+          eCtx.arc(bx, by, 3.2, 0, Math.PI * 2);
+          eCtx.fill();
+          eCtx.stroke();
+        }
+      }
+    }
+
+    // Harbor Dock soul-tempering sanctuary marker (soft layered gold aura — NO hard ring line)
+    const hPos = markers?.harbor || harborPos;
+    if (hPos) {
+      const hx = toEX(hPos.x);
+      const hy = toEY(hPos.z);
+      const zoneR = Math.max(10, 48 * expPxPerMeter);
+      eCtx.save();
+      eCtx.fillStyle = 'rgba(232, 178, 72, 0.12)';
+      eCtx.beginPath();
+      eCtx.arc(hx, hy, zoneR * 1.15, 0, Math.PI * 2);
+      eCtx.fill();
+      eCtx.fillStyle = 'rgba(248, 204, 96, 0.22)';
+      eCtx.beginPath();
+      eCtx.arc(hx, hy, zoneR * 0.65, 0, Math.PI * 2);
+      eCtx.fill();
+      eCtx.fillStyle = '#f5d782';
+      eCtx.beginPath();
+      eCtx.moveTo(hx, hy - 5.5);
+      eCtx.lineTo(hx + 4.5, hy);
+      eCtx.lineTo(hx, hy + 5.5);
+      eCtx.lineTo(hx - 4.5, hy);
+      eCtx.closePath();
+      eCtx.fill();
+      eCtx.font = '700 11px Cinzel, Georgia, serif';
+      eCtx.textAlign = 'center';
+      eCtx.strokeStyle = 'rgba(8, 10, 14, 0.9)';
+      eCtx.lineWidth = 3;
+      eCtx.strokeText('Harbor Dock', hx, hy + 24);
+      eCtx.fillText('Harbor Dock', hx, hy + 24);
+      eCtx.restore();
+    }
+
+    // Named island labels (including Skull Island)
+    if (markers?.islands) {
+      eCtx.save();
+      eCtx.font = '700 11px Cinzel, Georgia, serif';
+      eCtx.textAlign = 'center';
+      eCtx.textBaseline = 'middle';
+      for (let i = 0; i < markers.islands.length; i++) {
+        const isl = markers.islands[i];
+        const label = ISLAND_LABELS[isl.name] || isl.name;
+        const ix = toEX(isl.x);
+        const iy = toEY(isl.z) - (isl.isSkullHero ? 26 : 0);
+        eCtx.strokeStyle = 'rgba(8, 10, 14, 0.92)';
+        eCtx.lineWidth = 3.2;
+        eCtx.strokeText(label, ix, iy);
+        eCtx.fillStyle = isl.isSkullHero ? '#f6d591' : '#e6d6b0';
+        eCtx.fillText(label, ix, iy);
+      }
+      eCtx.restore();
+    }
+
+    // Alive enemy / AI ships + active threat/boss/lock markers
+    if (enemyList && enemyList.length > 0) {
+      eCtx.save();
+      eCtx.font = '700 10px Cinzel, Georgia, serif';
+      eCtx.textAlign = 'center';
+      for (let i = 0; i < enemyList.length; i++) {
+        const e = enemyList[i];
+        if (!e || e.state !== 'alive' || !e.pivot) continue;
+        const ex = toEX(e.pivot.position.x);
+        const ey = toEY(e.pivot.position.z);
+        const isBoss = !!e.def?.isBoss;
+        const isLocked = lockedEnemy && e.id === lockedEnemy.id;
+        const fill = isBoss ? '#ff3824' : '#d93228';
+        const stroke = isLocked ? '#fff0aa' : isBoss ? '#f0c558' : '#260505';
+        drawMiniShip(eCtx, ex, ey, e.heading || 0, isBoss ? 9.0 : 7.0, fill, stroke);
+        const tag = isBoss ? 'BOSS' : `T${e.def?.tier ?? 1}`;
+        eCtx.strokeStyle = 'rgba(8, 10, 14, 0.9)';
+        eCtx.lineWidth = 2.8;
+        eCtx.strokeText(tag, ex, ey - (isBoss ? 14 : 11));
+        eCtx.fillStyle = isLocked ? '#fff0aa' : isBoss ? '#f5cf74' : '#f2c4ba';
+        eCtx.fillText(tag, ex, ey - (isBoss ? 14 : 11));
+      }
+      eCtx.restore();
+    }
+
+    // Player ship course vector & miniature marker
+    const px = toEX(playerPos.x);
+    const py = toEY(playerPos.z);
+    eCtx.save();
+    eCtx.strokeStyle = 'rgba(96, 188, 255, 0.65)';
+    eCtx.lineWidth = 1.4;
+    eCtx.setLineDash([4, 4]);
+    eCtx.beginPath();
+    eCtx.moveTo(px, py);
+    eCtx.lineTo(px + Math.sin(playerHeading) * 44, py + Math.cos(playerHeading) * 44);
+    eCtx.stroke();
+    eCtx.setLineDash([]);
+    eCtx.restore();
+    drawMiniShip(eCtx, px, py, playerHeading, 8.8, '#46abff', '#071d36');
+
+    if (modalCoord) {
+      const ew = `${Math.abs(Math.round(playerPos.x))}${playerPos.x >= 0 ? 'E' : 'W'}`;
+      const ns = `${Math.abs(Math.round(playerPos.z))}${playerPos.z <= 0 ? 'N' : 'S'}`;
+      modalCoord.textContent = `${ns} · ${ew}`;
+    }
+  }
+
+  function setOpen(next) {
+    isOpen = !!next;
+    if (modalEl) modalEl.hidden = !isOpen;
+    if (wrapEl) wrapEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    if (isOpen && lastPos) {
+      redrawExpanded(lastPos, lastHeading, lastEnemies, lastLocked);
+    }
+  }
+
+  const onToggleClick = (e) => {
+    e.stopPropagation();
+    setOpen(!isOpen);
+    wrapEl?.blur?.();
+  };
+  const onToggleKey = (e) => {
+    if (e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(!isOpen);
+      wrapEl?.blur?.();
+    }
+  };
+  const onCloseClick = (e) => {
+    e.stopPropagation();
+    setOpen(false);
+    modalCloseBtn?.blur?.();
+  };
+  const onBackdropClick = (e) => {
+    if (e.target === modalEl) setOpen(false);
+  };
+
+  wrapEl?.addEventListener('click', onToggleClick);
+  wrapEl?.addEventListener('keydown', onToggleKey);
+  modalCloseBtn?.addEventListener('click', onCloseClick);
+  modalEl?.addEventListener('click', onBackdropClick);
 
   function redraw(playerPos, playerHeading, enemyList, lockedEnemy) {
     if (!ctx) return;
@@ -183,19 +405,57 @@ export function createSeaChart(landGrid, harborPos) {
       ctx.drawImage(bakedMap, drawX, drawY, drawW, drawW);
     }
 
-    // 2. Harbor Safe Zone anchor ring (subtle brass dashed circle)
-    if (harborPos) {
-      const hx = CHART_HALF + (harborPos.x - playerPos.x) * pxPerMeter;
-      const hz = CHART_HALF + (harborPos.z - playerPos.z) * pxPerMeter;
+    // 2. Harbor Safe Zone soul-tempering golden aura (soft layered fill — NO hard ring line)
+    const markers = getMarkers ? getMarkers() : null;
+    const hPos = markers?.harbor || harborPos;
+    if (hPos) {
+      const hx = CHART_HALF + (hPos.x - playerPos.x) * pxPerMeter;
+      const hz = CHART_HALF + (hPos.z - playerPos.z) * pxPerMeter;
+      const zoneR = Math.max(5, 48 * pxPerMeter);
       ctx.beginPath();
-      ctx.arc(hx, hz, Math.max(4, 48 * pxPerMeter), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(214, 174, 78, 0.16)';
+      ctx.arc(hx, hz, zoneR * 1.15, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(232, 178, 72, 0.13)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(214, 174, 78, 0.65)';
-      ctx.lineWidth = 1.0;
-      ctx.setLineDash([2.5, 2.5]);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(hx, hz, zoneR * 0.62, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(248, 204, 96, 0.24)';
+      ctx.fill();
+      ctx.fillStyle = '#f5d782';
+      ctx.beginPath();
+      ctx.moveTo(hx, hz - 3.6);
+      ctx.lineTo(hx + 3.0, hz);
+      ctx.lineTo(hx, hz + 3.6);
+      ctx.lineTo(hx - 3.0, hz);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 2b. Floating loot markers synced to minimap (yellow/gold crates, red powder kegs)
+    if (markers) {
+      if (markers.crates) {
+        ctx.fillStyle = '#f5c83b';
+        for (let i = 0; i < markers.crates.length; i++) {
+          const c = markers.crates[i];
+          if (!c || c.collected) continue;
+          const cx = CHART_HALF + (c.x - playerPos.x) * pxPerMeter;
+          const cz = CHART_HALF + (c.z - playerPos.z) * pxPerMeter;
+          if (Math.hypot(cx - CHART_HALF, cz - CHART_HALF) > CHART_HALF - 4) continue;
+          ctx.fillRect(cx - 1.8, cz - 1.8, 3.6, 3.6);
+        }
+      }
+      if (markers.barrels) {
+        ctx.fillStyle = '#e63422';
+        for (let i = 0; i < markers.barrels.length; i++) {
+          const b = markers.barrels[i];
+          if (!b || !b.alive) continue;
+          const bx = CHART_HALF + (b.x - playerPos.x) * pxPerMeter;
+          const bz = CHART_HALF + (b.z - playerPos.z) * pxPerMeter;
+          if (Math.hypot(bx - CHART_HALF, bz - CHART_HALF) > CHART_HALF - 4) continue;
+          ctx.beginPath();
+          ctx.arc(bx, bz, 2.0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
     }
 
     // 3. Red enemy ship miniatures with headings
@@ -254,18 +514,40 @@ export function createSeaChart(landGrid, harborPos) {
         coordReadout.textContent = ct;
       }
     }
+
+    if (isOpen) {
+      redrawExpanded(playerPos, playerHeading, enemyList, lockedEnemy);
+    }
   }
 
   return {
+    isOpen: () => isOpen,
+    open: () => setOpen(true),
+    close: () => setOpen(false),
+    toggle: () => setOpen(!isOpen),
     update(dt, playerPos, playerHeading, enemyList, lockedEnemy) {
+      lastPos = playerPos;
+      lastHeading = playerHeading;
+      lastEnemies = enemyList;
+      lastLocked = lockedEnemy;
       accum += dt;
       if (accum < REDRAW_INTERVAL_SEC) return;
       accum = 0;
       redraw(playerPos, playerHeading, enemyList, lockedEnemy);
     },
     forceRedraw(playerPos, playerHeading, enemyList, lockedEnemy) {
+      lastPos = playerPos;
+      lastHeading = playerHeading;
+      lastEnemies = enemyList;
+      lastLocked = lockedEnemy;
       accum = 0;
       redraw(playerPos, playerHeading, enemyList, lockedEnemy);
+    },
+    dispose() {
+      wrapEl?.removeEventListener('click', onToggleClick);
+      wrapEl?.removeEventListener('keydown', onToggleKey);
+      modalCloseBtn?.removeEventListener('click', onCloseClick);
+      modalEl?.removeEventListener('click', onBackdropClick);
     },
   };
 }

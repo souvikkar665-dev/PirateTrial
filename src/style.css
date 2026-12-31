@@ -507,8 +507,165 @@ kbd {
   display: flex;
   flex-direction: column;
   align-items: center;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.14s ease;
 }
+
+#sea-chart-wrap:hover,
+#sea-chart-wrap:focus-visible {
+  transform: scale(1.03);
+  filter: brightness(1.08);
+  outline: none;
+}
+
+/* ── Expanded Interactive Sea Chart Modal (zero backdrop-filter / blur) ── */
+#sea-chart-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(4, 9, 14, 0.78);
+  pointer-events: auto;
+}
+
+#sea-chart-modal[hidden] {
+  display: none;
+}
+
+.chart-modal-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  background: linear-gradient(175deg, rgba(28, 20, 14, 0.98) 0%, rgba(12, 9, 7, 0.99) 100%);
+  border: 2px solid #b58d3e;
+  border-radius: 4px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.90);
+}
+
+.chart-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.chart-modal-kicker {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  color: #dfbf7a;
+}
+
+.chart-modal-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #f6e7c4;
+}
+
+.chart-modal-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.chart-modal-coord {
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-style: italic;
+  color: #ead39a;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-modal-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 2px;
+  border: 1px solid #a6823f;
+  background: rgba(26, 18, 12, 0.95);
+  color: #f3dfb0;
+  font-family: var(--font-display);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+.chart-modal-close:hover {
+  border-color: #f0cf6e;
+  background: rgba(58, 40, 20, 0.96);
+}
+
+.chart-modal-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chart-modal-parchment {
+  position: relative;
+  width: min(68vh, 72vw, 560px);
+  height: min(68vh, 72vw, 560px);
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1.5px solid #8a6926;
+  background-color: #163648;
+  box-shadow: inset 0 0 22px rgba(4, 12, 18, 0.88);
+}
+
+#sea-chart-expanded-canvas {
+  position: relative;
+  z-index: 2;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.chart-modal-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #d8c6a0;
+}
+
+.chart-modal-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.lg-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  border: 1px solid rgba(0, 0, 0, 0.65);
+}
+.lg-player { background: #46abff; }
+.lg-enemy { background: #e03128; }
+.lg-boss { background: #ffae36; }
+.lg-harbor { background: #e8be5a; }
+.lg-island { background: #5a4a31; }
+.lg-crate { background: #f5c83b; }
+.lg-barrel { background: #e63422; }
 
 .chart-bronze-ring {
   position: relative;

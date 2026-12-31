@@ -1,11 +1,14 @@
 import * as THREE from 'three/webgpu';
 import {
   abs,
+  cameraPosition,
   clamp,
   color,
   cos,
+  dot,
   float,
   max,
+  min,
   mix,
   mx_noise_float,
   normalize,
@@ -38,6 +41,7 @@ import {
   runWithConcurrency,
   createSolidDataTexture,
 } from './safeLoad.js';
+import { loadLanternPrototype, createLanternInstance } from './lanternAsset.js';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -246,6 +250,66 @@ function createHorizonMountainRanges(scene, terrainMat) {
 
   scene.add(rangeGroup);
   return mountainInfos;
+}
+
+function createSoulMistTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+  g.addColorStop(0.0, 'rgba(255, 206, 118, 0.56)');
+  g.addColorStop(0.32, 'rgba(232, 162, 68, 0.28)');
+  g.addColorStop(0.68, 'rgba(182, 108, 34, 0.08)');
+  g.addColorStop(1.0, 'rgba(92, 48, 12, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createEmberMoteTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0.0, 'rgba(255, 250, 224, 1.0)');
+  g.addColorStop(0.24, 'rgba(255, 214, 148, 0.72)');
+  g.addColorStop(0.60, 'rgba(255, 164, 88, 0.16)');
+  g.addColorStop(1.0, 'rgba(255, 120, 40, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Single crossed-quad billboard geometry (2 perpendicular planes = 4 tris, 360° visible)
+ * so WebGPU/WGSL motes never hit the 1px gl_PointSize hardware clamp.
+ */
+function createCrossedMoteGeometry() {
+  const pos = new Float32Array([
+    -0.5, -0.5, 0,  0.5, -0.5, 0,  0.5,  0.5, 0, -0.5,  0.5, 0,
+     0, -0.5, -0.5, 0, -0.5,  0.5, 0,  0.5,  0.5, 0,  0.5, -0.5,
+  ]);
+  const uv = new Float32Array([
+    0, 0, 1, 0, 1, 1, 0, 1,
+    0, 0, 1, 0, 1, 1, 0, 1,
+  ]);
+  const idx = new Uint16Array([
+    0, 1, 2, 0, 2, 3,
+    4, 5, 6, 4, 6, 7,
+  ]);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  return geo;
 }
 
 /**
@@ -740,7 +804,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
     safeGltfTask('./models/cannon/cannon_01_2k.gltf'),
     safeGltfTask('./models/barrel/wine_barrel_01_2k.gltf'),
     safeGltfTask('./models/crate/wooden_crate_01_2k.gltf'),
-    safeGltfTask('./models/lantern/Lantern_01_2k.gltf'),
+    () => loadLanternPrototype(),
     safeGltfTask('./models/fern/fern_02_2k.gltf'),
     safeGltfTask('./models/grass_clump/grass_medium_01_2k.gltf'),
     safeGltfTask('./models/branches/dry_branches_medium_01_2k.gltf'),
@@ -1416,62 +1480,54 @@ export async function createWorld(scene, gameState, hooks = {}) {
     harborGroup.add(obj);
   };
 
-  const beaconGlowMat = new THREE.MeshStandardNodeMaterial({
-    color: 0xffaa44,
-    emissive: new THREE.Color(3.2, 1.55, 0.42),
-    roughness: 0.2,
-  });
-
-  // Grounded harbor lanterns sitting strictly on pier deck (|x| <= 2.15) — NEVER hanging outside over water!
+  // Grounded harbor lanterns using ./models/lantern/lantern.glb (strictly on pier deck, |x| <= 2.15)
   const harborLampWorldPositions = [];
-  if (lanternGltf?.scene) {
-    for (const [lx, lz] of [
-      [-2.05, 25.0],
-      [2.05, 25.0],
-      [-2.05, 11.5],
-      [2.05, 11.5],
-    ]) {
-      const lClone = lanternGltf.scene.clone(true);
-      lClone.traverse((o) => {
-        if (o.isMesh) {
-          if ((o.name || '').toLowerCase().includes('glass')) o.material = beaconGlowMat;
-          else o.material = preserveWetWoodMaterial(o.material, 0xb58f48, 0.85);
-        }
-      });
-      lClone.scale.setScalar(4.4);
-      seatOnDeck(lClone, lx, lz, pierDeckY - 0.02, 0);
-      harborLampWorldPositions.push(
-        new THREE.Vector3(harborGroup.position.x + lx, pierDeckY + 1.35, harborGroup.position.z + lz)
-      );
+  const harborLanternRefs = [];
+  const pierDeckLanternCoords = [
+    [-2.05, 25.0],
+    [2.05, 25.0],
+    [-2.05, 11.5],
+    [2.05, 11.5],
+  ];
+  for (const [lx, lz] of pierDeckLanternCoords) {
+    const inst = lanternGltf?.scene
+      ? createLanternInstance(lanternGltf, {
+          height: 1.95,
+          hangFromTop: false,
+          colorHex: 0xffa642,
+          hdrColor: [3.1, 1.56, 0.40],
+          emissiveIntensity: 1.05,
+          envMapIntensity: 1.35,
+        })
+      : null;
+    if (inst) {
+      seatOnDeck(inst.group, lx, lz, pierDeckY - 0.02, 0);
+      harborLanternRefs.push({ emissiveMats: inst.emissiveMats, hdr: [3.1, 1.56, 0.40] });
     }
-  } else {
-    for (const [lx, lz] of [[-2.05, 25.0], [2.05, 25.0], [-2.05, 11.5], [2.05, 11.5]]) {
-      harborLampWorldPositions.push(
-        new THREE.Vector3(harborGroup.position.x + lx, pierDeckY + 1.35, harborGroup.position.z + lz)
-      );
-    }
+    harborLampWorldPositions.push(
+      new THREE.Vector3(harborGroup.position.x + lx, pierDeckY + (inst ? inst.centerY : 1.0), harborGroup.position.z + lz)
+    );
   }
 
-  // Harbor Beacon Lantern + Orb mounted directly on top of section_05 wooden arch crossbeam
+  // Harbor Beacon Lantern mounted directly on top of section_05 wooden arch crossbeam (no sphere orb!)
   const archZ = 2.0 + 5.76 * pierScale;
   const archTopY = 6.30 * pierScale + pierYOffset;
-  if (lanternGltf?.scene) {
-    const archLantern = lanternGltf.scene.clone(true);
-    archLantern.traverse((o) => {
-      if (o.isMesh) {
-        if ((o.name || '').toLowerCase().includes('glass')) o.material = beaconGlowMat;
-        else o.material = preserveWetWoodMaterial(o.material, 0xb58f48, 0.85);
-      }
-    });
-    archLantern.scale.setScalar(5.2);
-    seatOnDeck(archLantern, 0, archZ, archTopY - 0.15, 0);
+  const archBeacon = lanternGltf?.scene
+    ? createLanternInstance(lanternGltf, {
+        height: 2.95,
+        hangFromTop: false,
+        colorHex: 0xffaa44,
+        hdrColor: [3.5, 1.72, 0.46],
+        emissiveIntensity: 1.15,
+        envMapIntensity: 1.35,
+      })
+    : null;
+  if (archBeacon) {
+    seatOnDeck(archBeacon.group, 0, archZ, archTopY - 0.14, 0);
+    harborLanternRefs.push({ emissiveMats: archBeacon.emissiveMats, hdr: [3.5, 1.72, 0.46] });
   }
-
-  const beaconOrb = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 12), beaconGlowMat);
-  beaconOrb.position.set(0, archTopY + 1.05, archZ);
-  harborGroup.add(beaconOrb);
   harborLampWorldPositions.unshift(
-    new THREE.Vector3(harborGroup.position.x, archTopY + 1.05, harborGroup.position.z + archZ)
+    new THREE.Vector3(harborGroup.position.x, archTopY + (archBeacon ? archBeacon.centerY : 1.05), harborGroup.position.z + archZ)
   );
 
   const harborLights = [
@@ -1572,66 +1628,207 @@ export async function createWorld(scene, gameState, hooks = {}) {
     dockRect: pierDockRect,
   });
 
-  // ── Golden Safe-Zone Mooring Ring (radius 48) ──
-  const ringGeo = new THREE.RingGeometry(HARBOR_SAFE_RADIUS - 0.85, HARBOR_SAFE_RADIUS + 0.85, 64);
-  ringGeo.rotateX(-Math.PI / 2);
-  const ringMat = new THREE.MeshBasicNodeMaterial({
-    color: 0xffb347,
-    transparent: true,
-    opacity: 0.44,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-  });
-  const safeZoneRing = new THREE.Mesh(ringGeo, ringMat);
-  safeZoneRing.position.set(HARBOR_DOCK_POS.x, 1.05, HARBOR_DOCK_POS.z);
-  safeZoneRing.renderOrder = 3;
-  worldGroup.add(safeZoneRing);
-
-  const buoyGeo = new THREE.SphereGeometry(0.65, 8, 8);
-  const buoyMat = new THREE.MeshStandardNodeMaterial({
-    color: 0xffb84d,
-    emissive: new THREE.Color(2.4, 1.25, 0.25),
-    roughness: 0.25,
-  });
+  // ── Harbor Safe-Zone 3D Soul-Tempering Sanctuary (NO ground RingGeometry, NO extra lights!) ──
+  // 8 weathered lantern.glb anchorage beacons + low drifting warm-amber spirit mist + rising ember motes.
   const buoys = [];
+  const mooringLanternRefs = [];
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
     const bx = HARBOR_DOCK_POS.x + Math.cos(a) * HARBOR_SAFE_RADIUS;
     const bz = HARBOR_DOCK_POS.z + Math.sin(a) * HARBOR_SAFE_RADIUS;
-    const bm = new THREE.Mesh(buoyGeo, buoyMat);
-    bm.position.set(bx, 0.5, bz);
-    worldGroup.add(bm);
-    buoys.push({ mesh: bm, x: bx, z: bz, phase: i * 0.8 });
+    const mInst = lanternGltf?.scene
+      ? createLanternInstance(lanternGltf, {
+          height: 2.15,
+          hangFromTop: false,
+          colorHex: 0xe6a13c,
+          hdrColor: [2.15, 1.12, 0.28],
+          emissiveIntensity: 0.88,
+          envMapIntensity: 1.25,
+        })
+      : null;
+    if (mInst) {
+      mInst.group.position.set(bx, 0.14, bz);
+      worldGroup.add(mInst.group);
+      buoys.push({ mesh: mInst.group, x: bx, z: bz, phase: i * 0.8 });
+      mooringLanternRefs.push({ emissiveMats: mInst.emissiveMats, hdr: [2.15, 1.12, 0.28] });
+    }
   }
 
-  // ── Floating Supply Crates (25) & Red-Banded Powder Kegs (25) ──
+  const soulMistTex = createSoulMistTexture();
+  const emberMoteTex = createEmberMoteTexture();
+  const crossedMoteGeo = createCrossedMoteGeometry();
+  const moteDummy = new THREE.Object3D();
+
+  // Layer A: Low-lying drifting golden-amber soul-tempering mist around anchorage & pier approach
+  const soulMistSprites = [];
+  const soulMistCount = 14;
+  for (let i = 0; i < soulMistCount; i++) {
+    const isOuter = i < 8;
+    const ang = isOuter ? (i / 8) * Math.PI * 2 + 0.18 : ((i - 8) / 6) * Math.PI * 2;
+    const rad = isOuter ? HARBOR_SAFE_RADIUS * (0.72 + (i % 2) * 0.16) : 9 + (i % 3) * 8;
+    const baseX = HARBOR_DOCK_POS.x + Math.cos(ang) * rad;
+    const baseZ = HARBOR_DOCK_POS.z + Math.sin(ang) * rad + (isOuter ? 0 : -14);
+    const sm = new THREE.SpriteMaterial({
+      map: soulMistTex,
+      color: i % 2 === 0 ? 0xe6a444 : 0xcf822b,
+      transparent: true,
+      opacity: isOuter ? 0.085 : 0.105,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const sp = new THREE.Sprite(sm);
+    const baseSize = isOuter ? 28 + (i % 3) * 6 : 20 + (i % 2) * 5;
+    sp.scale.set(baseSize, baseSize * 0.36, 1);
+    sp.position.set(baseX, 2.0, baseZ);
+    sp.renderOrder = 3;
+    worldGroup.add(sp);
+    soulMistSprites.push({
+      sp,
+      ang,
+      rad,
+      zBias: isOuter ? 0 : -14,
+      baseSize,
+      baseOp: isOuter ? 0.072 : 0.095,
+      speed: isOuter ? 0.045 : -0.06,
+      phase: i * 1.13,
+      yOff: isOuter ? 1.55 : 2.35,
+    });
+  }
+
+  // Layer B: Soft warm-gold lantern ground/pier bounce sprites (strictly non-occluding, no flat discs)
+  for (const [bx, by, bz, sz, op] of [
+    [0, pierDeckY + 0.85, 22.0, 26, 0.11],
+    [0, archTopY + 1.0, archZ, 18, 0.13],
+  ]) {
+    const bm = new THREE.SpriteMaterial({
+      map: soulMistTex,
+      color: 0xffb856,
+      transparent: true,
+      opacity: op,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const bSp = new THREE.Sprite(bm);
+    bSp.position.set(bx, by, bz);
+    bSp.scale.set(sz, sz * 0.56, 1);
+    bSp.renderOrder = 4;
+    harborGroup.add(bSp);
+  }
+
+  // Layer C: Rising Wukong/Phantom-Blade style soul-tempering amber embers (1 draw call, 56 motes)
+  const SOUL_MOTE_COUNT = 56;
+  const soulMoteMat = new THREE.MeshBasicNodeMaterial({
+    color: 0xffc85e,
+    map: emberMoteTex,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  const soulMotesInst = new THREE.InstancedMesh(crossedMoteGeo, soulMoteMat, SOUL_MOTE_COUNT);
+  soulMotesInst.frustumCulled = false;
+  soulMotesInst.renderOrder = 5;
+  soulMotesInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  worldGroup.add(soulMotesInst);
+
+  const soulMoteSeeds = [];
+  for (let i = 0; i < SOUL_MOTE_COUNT; i++) {
+    const onRim = i < 36;
+    const ang = onRim ? (i / 36) * Math.PI * 2 + rand() * 0.25 : rand() * Math.PI * 2;
+    const rad = onRim ? HARBOR_SAFE_RADIUS * (0.82 + rand() * 0.22) : 6 + rand() * 26;
+    soulMoteSeeds.push({
+      ang,
+      rad,
+      zBias: onRim ? 0 : -16,
+      speed: 0.10 + rand() * 0.12,
+      phase: rand(),
+      size: 0.55 + rand() * 0.65,
+      heightSpan: onRim ? 9.5 + rand() * 5.0 : 12.0 + rand() * 6.0,
+      drift: 0.04 + rand() * 0.06,
+    });
+  }
+
+  // ── Floating Supply Crates (YELLOW/GOLD rim) & Powder Kegs (RED/CRIMSON rim) ──
+  // Pure Poly Haven wood faces (baseEmissive = 0 — ZERO glowing boxes/shells/rings!)
+  // paired with tight Fresnel edge rims & lightweight distance-readable rising beacon motes.
+  const makeSemanticPickupMaterial = (origMat, tintHex, rimColorHex, rimEmissive, clampVec) => {
+    const mat = new THREE.MeshStandardNodeMaterial({
+      color: tintHex,
+      map: origMat?.map || null,
+      normalMap: origMat?.normalMap || null,
+      roughness: 0.44,
+      metalness: 0.10,
+      envMapIntensity: 1.25,
+    });
+    if (mat.map && mat.map.colorSpace !== THREE.SRGBColorSpace) {
+      mat.map.colorSpace = THREE.SRGBColorSpace;
+      mat.map.needsUpdate = true;
+    }
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
+    const ndv = clamp(dot(normalWorldGeometry, viewDir), float(0.0), float(1.0));
+    // Crisp grazing silhouette rim ONLY — wood grain/staves stay completely unwashed
+    const rim = pow(max(float(1.0).sub(ndv), float(0.0001)), float(3.0));
+    mat.emissiveNode = min(
+      color(rimColorHex).mul(rim.mul(rimEmissive)),
+      vec3(clampVec[0], clampVec[1], clampVec[2])
+    );
+    return mat;
+  };
+
+  // Crates ONLY: warm yellow/gold rim; Barrels ONLY: crisp crimson/red rim (below bloom blowout 1.05)
+  const floatingCrateMat = makeSemanticPickupMaterial(findOrigMat(crateGltf), 0xc2ab84, 0xf5c83b, 0.94, [0.98, 0.80, 0.24]);
+  const floatingBarrelMat = makeSemanticPickupMaterial(findOrigMat(barrelGltf), 0x9e7d64, 0xe62918, 0.96, [0.96, 0.22, 0.12]);
+
+  // Pre-allocated single-draw-call rising beacon motes for long-range naval spotting (zero runtime allocs)
+  const MAX_CRATE_MOTES = 80; // 2 motes × up to 40 crates (including enemy drops)
+  const crateMoteMat = new THREE.MeshBasicNodeMaterial({
+    color: 0xffd24a,
+    map: emberMoteTex,
+    transparent: true,
+    opacity: 0.82,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  const crateMotesInst = new THREE.InstancedMesh(crossedMoteGeo, crateMoteMat, MAX_CRATE_MOTES);
+  crateMotesInst.frustumCulled = false;
+  crateMotesInst.renderOrder = 5;
+  crateMotesInst.count = 0;
+  crateMotesInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  worldGroup.add(crateMotesInst);
+
+  const MAX_BARREL_MOTES = 60; // 2 motes × up to 30 barrels
+  const barrelMoteMat = new THREE.MeshBasicNodeMaterial({
+    color: 0xf23822,
+    map: emberMoteTex,
+    transparent: true,
+    opacity: 0.84,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  const barrelMotesInst = new THREE.InstancedMesh(crossedMoteGeo, barrelMoteMat, MAX_BARREL_MOTES);
+  barrelMotesInst.frustumCulled = false;
+  barrelMotesInst.renderOrder = 5;
+  barrelMotesInst.count = 0;
+  barrelMotesInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  worldGroup.add(barrelMotesInst);
+
   const supplyCrates = [];
   const powderBarrels = [];
-
-  const redBandGeo = new THREE.TorusGeometry(0.39, 0.065, 6, 16);
-  redBandGeo.rotateX(Math.PI / 2);
-  const redBandMat = new THREE.MeshStandardNodeMaterial({
-    color: 0xc42010,
-    emissive: new THREE.Color(2.6, 0.28, 0.10),
-    roughness: 0.28,
-    metalness: 0.2,
-  });
 
   function spawnSupplyCrateAt(x, z, fromDrop = false) {
     if (!cratePrototype) return;
     const mesh = cratePrototype.clone(true);
+    mesh.traverse((o) => {
+      if (o.isMesh) {
+        o.material = floatingCrateMat;
+        o.userData.sharedAssetGeo = true;
+      }
+    });
     mesh.scale.setScalar(fromDrop ? 4.2 : 3.7);
     mesh.position.set(x, 0.4, z);
-    const glowDisc = new THREE.Mesh(
-      new THREE.RingGeometry(1.5, 2.3, 18).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({
-        color: 0xffd066, transparent: true, opacity: 0.35, depthWrite: false,
-        blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-      })
-    );
-    glowDisc.position.y = 0.08;
-    mesh.add(glowDisc);
     worldGroup.add(mesh);
     supplyCrates.push({ mesh, x, z, phase: Math.random() * 6.28, collected: false });
   }
@@ -1639,18 +1836,12 @@ export async function createWorld(scene, gameState, hooks = {}) {
   function spawnPowderBarrelAt(x, z, isTutorial = false) {
     if (!barrelPrototype) return;
     const mesh = barrelPrototype.clone(true);
-    const band = new THREE.Mesh(redBandGeo, redBandMat);
-    band.position.y = 0.44;
-    mesh.add(band);
-    const glowHalo = new THREE.Mesh(
-      new THREE.RingGeometry(0.65, 1.05, 16).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({
-        color: 0xff451f, transparent: true, opacity: 0.42, depthWrite: false,
-        blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-      })
-    );
-    glowHalo.position.y = 0.25;
-    mesh.add(glowHalo);
+    mesh.traverse((o) => {
+      if (o.isMesh) {
+        o.material = floatingBarrelMat;
+        o.userData.sharedAssetGeo = true;
+      }
+    });
     mesh.scale.setScalar(isTutorial ? 4.6 : 4.1);
     mesh.position.set(x, 0.3, z);
     worldGroup.add(mesh);
@@ -1859,6 +2050,12 @@ export async function createWorld(scene, gameState, hooks = {}) {
     checkBarrelHit,
     setLightning: (strength = 0) => { latestLightning = strength; },
     getHarborLampPositions: () => harborLampWorldPositions,
+    getMapMarkers: () => ({
+      islands,
+      crates: supplyCrates,
+      barrels: powderBarrels,
+      harbor: HARBOR_DOCK_POS,
+    }),
     getSkullIslandOceanHooks: () => (skullIsland ? skullIsland.getOceanHooks() : null),
     getOceanObstacles: () => ({
       islands: islands.map((i) => ({
@@ -1880,15 +2077,57 @@ export async function createWorld(scene, gameState, hooks = {}) {
       uWindTime.value = elapsedTime;
       if (skullIsland) skullIsland.update(elapsedTime, latestLightning);
 
-      const pulse = 0.85 + Math.sin(elapsedTime * 2.2) * 0.15;
-      ringMat.opacity = 0.26 + pulse * 0.22;
-      harborLights[0].intensity = 34 * (0.9 + Math.sin(elapsedTime * 5.2) * 0.1);
-      harborLights[1].intensity = 24 * (0.92 + Math.cos(elapsedTime * 4.7) * 0.08);
-      beaconGlowMat.emissive.setRGB(3.1 * pulse, 1.5 * pulse, 0.42 * pulse);
+      harborLights[0].intensity = 38 * (0.9 + Math.sin(elapsedTime * 5.2) * 0.1);
+      harborLights[1].intensity = 28 * (0.92 + Math.cos(elapsedTime * 4.7) * 0.08);
+
+      for (let i = 0; i < harborLanternRefs.length; i++) {
+        const hl = harborLanternRefs[i];
+        const f = 0.90 + Math.sin(elapsedTime * 4.6 + i * 1.7) * 0.10;
+        for (let ei = 0; ei < hl.emissiveMats.length; ei++) {
+          hl.emissiveMats[ei].emissive.setRGB(hl.hdr[0] * f, hl.hdr[1] * f, hl.hdr[2] * f);
+        }
+      }
+      for (let i = 0; i < mooringLanternRefs.length; i++) {
+        const ml = mooringLanternRefs[i];
+        const f = 0.86 + Math.sin(elapsedTime * 2.8 + i * 0.9) * 0.14;
+        for (let ei = 0; ei < ml.emissiveMats.length; ei++) {
+          ml.emissiveMats[ei].emissive.setRGB(ml.hdr[0] * f, ml.hdr[1] * f, ml.hdr[2] * f);
+        }
+      }
 
       for (const bu of buoys) {
-        bu.mesh.position.y = getWaveHeightAt(bu.x, bu.z, elapsedTime) + 0.35;
+        bu.mesh.position.y = getWaveHeightAt(bu.x, bu.z, elapsedTime) + 0.14;
       }
+
+      // Animate drifting 3D soul-tempering mist over cove waves
+      for (let i = 0; i < soulMistSprites.length; i++) {
+        const sm = soulMistSprites[i];
+        const curAng = sm.ang + elapsedTime * sm.speed;
+        const sx = HARBOR_DOCK_POS.x + Math.cos(curAng) * sm.rad;
+        const sz = HARBOR_DOCK_POS.z + Math.sin(curAng) * sm.rad + sm.zBias;
+        const w = 0.5 + 0.5 * Math.sin(elapsedTime * 0.72 + sm.phase);
+        sm.sp.position.set(sx, getWaveHeightAt(sx, sz, elapsedTime) + sm.yOff + w * 1.4, sz);
+        const s = sm.baseSize * (0.92 + w * 0.18);
+        sm.sp.scale.set(s, s * 0.36, 1);
+        sm.sp.material.opacity = sm.baseOp * (0.72 + w * 0.45);
+      }
+
+      // Animate rising warm-gold soul-tempering ember motes (zero allocations)
+      for (let i = 0; i < SOUL_MOTE_COUNT; i++) {
+        const s = soulMoteSeeds[i];
+        const life = (elapsedTime * s.speed + s.phase) % 1.0;
+        const curAng = s.ang + elapsedTime * s.drift;
+        const mx = HARBOR_DOCK_POS.x + Math.cos(curAng) * (s.rad + Math.sin(elapsedTime * 1.1 + i) * 1.6);
+        const mz = HARBOR_DOCK_POS.z + Math.sin(curAng) * (s.rad + Math.cos(elapsedTime * 0.9 + i) * 1.6) + s.zBias;
+        const wy = getWaveHeightAt(mx, mz, elapsedTime);
+        const env = Math.sin(life * Math.PI);
+        moteDummy.position.set(mx, wy + 0.5 + life * s.heightSpan, mz);
+        moteDummy.rotation.set(0, elapsedTime * 0.9 + i * 0.7, 0);
+        moteDummy.scale.setScalar(s.size * env * 1.15);
+        moteDummy.updateMatrix();
+        soulMotesInst.setMatrixAt(i, moteDummy.matrix);
+      }
+      soulMotesInst.instanceMatrix.needsUpdate = true;
 
       for (const m of surfMistSprites) {
         const w = 0.5 + 0.5 * Math.sin(elapsedTime * 0.95 + m.phase);
@@ -1899,6 +2138,7 @@ export async function createWorld(scene, gameState, hooks = {}) {
       }
 
       const pickupRad = Math.max(10.5, shipBeam * 1.15);
+      let crateMoteCount = 0;
 
       for (let i = supplyCrates.length - 1; i >= 0; i--) {
         const c = supplyCrates[i];
@@ -1915,9 +2155,28 @@ export async function createWorld(scene, gameState, hooks = {}) {
           playPickupChime();
           gameState.showToast(`Supply Crate Collected! +${healed} HP & Heated Shot`, 'gold', 2.8);
           supplyCrates.splice(i, 1);
+          continue;
+        }
+
+        // Long-range warm yellow/gold rising beacon motes (2 per uncollected crate)
+        for (let k = 0; k < 2 && crateMoteCount < MAX_CRATE_MOTES; k++) {
+          const life = (elapsedTime * (0.34 + k * 0.08) + c.phase + k * 0.5) % 1.0;
+          const env = Math.sin(life * Math.PI);
+          moteDummy.position.set(
+            c.x + Math.sin(elapsedTime * 1.5 + c.phase + k * 2.4) * 0.85,
+            wy + 1.35 + life * 6.2,
+            c.z + Math.cos(elapsedTime * 1.3 + c.phase + k * 2.4) * 0.85
+          );
+          moteDummy.rotation.set(0, elapsedTime * 1.2 + k, 0);
+          moteDummy.scale.setScalar((0.88 + env * 0.72) * (env > 0.02 ? 1 : 0));
+          moteDummy.updateMatrix();
+          crateMotesInst.setMatrixAt(crateMoteCount++, moteDummy.matrix);
         }
       }
+      crateMotesInst.count = crateMoteCount;
+      crateMotesInst.instanceMatrix.needsUpdate = true;
 
+      let barrelMoteCount = 0;
       for (const b of powderBarrels) {
         if (!b.alive) {
           b.respawnTimer -= dt;
@@ -1931,7 +2190,24 @@ export async function createWorld(scene, gameState, hooks = {}) {
         b.mesh.position.y = wy - 0.12;
         b.mesh.rotation.y += dt * 0.32;
         b.mesh.rotation.x = Math.cos(elapsedTime * 2.1 + b.phase) * 0.16;
+
+        // Long-range crisp crimson/red rising ember motes (2 per alive barrel)
+        for (let k = 0; k < 2 && barrelMoteCount < MAX_BARREL_MOTES; k++) {
+          const life = (elapsedTime * (0.38 + k * 0.09) + b.phase + k * 0.5) % 1.0;
+          const env = Math.sin(life * Math.PI);
+          moteDummy.position.set(
+            b.x + Math.sin(elapsedTime * 1.7 + b.phase + k * 2.1) * 0.80,
+            wy + 1.35 + life * 6.4,
+            b.z + Math.cos(elapsedTime * 1.4 + b.phase + k * 2.1) * 0.80
+          );
+          moteDummy.rotation.set(0, elapsedTime * 1.3 + k, 0);
+          moteDummy.scale.setScalar((0.90 + env * 0.74) * (env > 0.02 ? 1 : 0));
+          moteDummy.updateMatrix();
+          barrelMotesInst.setMatrixAt(barrelMoteCount++, moteDummy.matrix);
+        }
       }
+      barrelMotesInst.count = barrelMoteCount;
+      barrelMotesInst.instanceMatrix.needsUpdate = true;
     },
   };
 }

@@ -809,7 +809,13 @@ export async function createEnemies(scene, gameState, world, hooks = {}) {
             : 0;
         const flick = 0.92 + Math.sin(elapsedTime * 7.5 + e.id * 1.9) * 0.12 + telegraphBoost;
         for (const l of e.lanterns) {
-          l.bulbMat.emissive.setRGB(l.hdrColor[0] * flick, l.hdrColor[1] * flick, l.hdrColor[2] * flick);
+          if (l.emissiveMats && l.emissiveMats.length > 0) {
+            for (let ei = 0; ei < l.emissiveMats.length; ei++) {
+              l.emissiveMats[ei].emissive.setRGB(l.hdrColor[0] * flick, l.hdrColor[1] * flick, l.hdrColor[2] * flick);
+            }
+          } else if (l.bulbMat?.emissive) {
+            l.bulbMat.emissive.setRGB(l.hdrColor[0] * flick, l.hdrColor[1] * flick, l.hdrColor[2] * flick);
+          }
         }
 
         if (e.telegraphTimer > 0) {

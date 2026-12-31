@@ -429,7 +429,19 @@ async function init() {
   if (ocean.setSkullIslandHooks && world.getSkullIslandOceanHooks) {
     ocean.setSkullIslandHooks(world.getSkullIslandOceanHooks());
   }
-  const seaChart = createSeaChart(world.landGrid, HARBOR_DOCK_POS);
+  const seaChart = createSeaChart(
+    world.landGrid,
+    HARBOR_DOCK_POS,
+    world.getMapMarkers ? () => world.getMapMarkers() : null
+  );
+  // Register Escape priority for expanded sea chart BEFORE targeting clears target lock
+  onAction('escape', () => {
+    if (seaChart.isOpen && seaChart.isOpen()) {
+      seaChart.close();
+      return true;
+    }
+    return false;
+  });
 
   // Solid capsule-vs-land + capsule-vs-capsule collision manager with brief camera shake,
   // sound, splash, splinters, and 1.5 s per-pair damage cooldown.
@@ -742,6 +754,7 @@ async function init() {
     updateSplashes(delta, elapsedTime);
     world.update(delta, elapsedTime, ship.position, ship.dimensions.beam);
     dockyard.update(elapsedTime, ship.position);
+    if (gameState.state.shipyardOpen && seaChart.isOpen?.()) seaChart.close();
 
     // Complete Tutorial automatically when player sails inside golden Harbor Dock ring
     if (gameState.state.mode === 'tutorial' && gameState.state.inSafeZone && !gameState.state.transitioning) {

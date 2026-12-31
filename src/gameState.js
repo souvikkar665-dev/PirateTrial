@@ -441,7 +441,7 @@ export function createGameState() {
       state.tutorial.volleysFired += 1;
       if (!state.tutorial.stepFireDone && state.tutorial.volleysFired >= 2) {
         state.tutorial.stepFireDone = true;
-        emitToast('Broadsides ready! Sail inside the golden Harbor Dock ring.', 'info', 3.5);
+        emitToast('Broadsides ready! Sail inside the golden Harbor Dock lanterns.', 'info', 3.5);
       }
     },
     recordTutorialBarrelHit() {
@@ -449,7 +449,7 @@ export function createGameState() {
       state.tutorial.barrelsDestroyed += 1;
       if (!state.tutorial.stepFireDone) {
         state.tutorial.stepFireDone = true;
-        emitToast('Direct hit! Now moor inside the golden Harbor Dock ring.', 'gold', 3.6);
+        emitToast('Direct hit! Now moor inside the golden Harbor Dock lanterns.', 'gold', 3.6);
       }
     },
     async enterMainWorld(reason = 'complete') {

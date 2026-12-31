@@ -92,8 +92,8 @@
     </div>
   </div>
 
-  <!-- ═══ ZONE C: TOP-RIGHT INTEGRATED CIRCULAR SEA CHART (Glazed Parchment & Antique Brass Instrument) ═══ -->
-  <div id="sea-chart-wrap" aria-label="Sea Chart">
+  <!-- ═══ ZONE C: TOP-RIGHT INTEGRATED CIRCULAR SEA CHART (Click/Tap to Expand) ═══ -->
+  <div id="sea-chart-wrap" role="button" tabindex="0" aria-label="Expand Sea Chart" aria-expanded="false" title="Click to expand Sea Chart">
     <div class="chart-bronze-ring">
       <!-- Static inline SVG nautical bezel: beveled brass, scallops, rope groove, 72 degree ticks & rivets (zero SVG filters) -->
       <svg id="chart-bezel-svg" class="chart-bezel-svg" viewBox="0 0 200 200" aria-hidden="true">
@@ -170,7 +170,7 @@
         <ul id="guide-objectives" class="guide-objectives">
           <li id="tut-step-sail"><span class="tut-check"></span>Sail &amp; steer with <kbd>W A S D</kbd> or drag the helm wheel</li>
           <li id="tut-step-fire"><span class="tut-check"></span>Fire <kbd>K/Q</kbd>, <kbd>L/E</kbd>, or <kbd>SPACE</kbd> at powder barrels</li>
-          <li id="tut-step-dock"><span class="tut-check"></span>Moor inside the golden Harbor Dock ring</li>
+          <li id="tut-step-dock"><span class="tut-check"></span>Moor inside the golden Harbor Dock lanterns</li>
         </ul>
 
         <div class="guide-divider"><span>Keybinds</span></div>
@@ -310,6 +310,42 @@
         </span>
         <span class="action-key">V</span>
       </button>
+    </div>
+  </div>
+
+  <!-- ═══ EXPANDED INTERACTIVE SEA CHART MODAL (zero backdrop-filter / blur) ═══ -->
+  <div id="sea-chart-modal" hidden role="dialog" aria-modal="true" aria-label="Expanded Archipelago Sea Chart">
+    <div class="chart-modal-shell">
+      <div class="chart-modal-head">
+        <div>
+          <span class="chart-modal-kicker">CARTOGRAPHER&rsquo;S ATLAS</span>
+          <h2>Archipelago Sea Chart</h2>
+        </div>
+        <div class="chart-modal-right">
+          <span id="chart-modal-coord" class="chart-modal-coord">0N &middot; 0E</span>
+          <button id="chart-modal-close" class="chart-modal-close" type="button" tabindex="-1" aria-label="Close Sea Chart">
+            Close <kbd>Esc</kbd>
+          </button>
+        </div>
+      </div>
+
+      <div class="chart-modal-stage">
+        <div class="chart-modal-parchment">
+          <img class="chart-parchment-tex" src="./ui/parchment-grain.png" alt="" aria-hidden="true" draggable="false" />
+          <div class="chart-ocean-glaze" aria-hidden="true"></div>
+          <canvas id="sea-chart-expanded-canvas" width="600" height="600"></canvas>
+        </div>
+      </div>
+
+      <div class="chart-modal-legend" aria-hidden="true">
+        <span><i class="lg-dot lg-player"></i>Player</span>
+        <span><i class="lg-dot lg-enemy"></i>Enemy</span>
+        <span><i class="lg-dot lg-boss"></i>Boss / Locked</span>
+        <span><i class="lg-dot lg-harbor"></i>Harbor Dock</span>
+        <span><i class="lg-dot lg-island"></i>Islands</span>
+        <span><i class="lg-dot lg-crate"></i>Crates</span>
+        <span><i class="lg-dot lg-barrel"></i>Powder Kegs</span>
+      </div>
     </div>
   </div>
 

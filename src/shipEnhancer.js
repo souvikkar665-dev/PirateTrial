@@ -27,6 +27,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { safeLoadAsset, createFallbackShipGltf } from './safeLoad.js';
 import { extractHullShape } from './hullMask.js';
+import { loadLanternPrototype, createLanternInstance } from './lanternAsset.js';
 
 const _gltfCache = new Map();
 
@@ -613,12 +614,13 @@ function attachShipLanterns(hullTiltGroup, lanternMounts, options = {}) {
     isPlayer = true,
     lanternColors = [0xff841f],
     lanternHDRs = [[3.5, 1.4, 0.35]],
+    lanternProto = null,
   } = options;
 
-  const chainGeo = new THREE.CylinderGeometry(0.035, 0.035, 1, 6);
-  const ironMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.26, metalness: 0.85, envMapIntensity: 1.4 });
-  const bulbGeo = new THREE.SphereGeometry(1, 10, 10);
-  const capGeo = new THREE.ConeGeometry(1.18, 0.95, 6);
+  const chainGeo = lanternProto ? null : new THREE.CylinderGeometry(0.035, 0.035, 1, 6);
+  const ironMat = lanternProto ? null : new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.26, metalness: 0.85, envMapIntensity: 1.4 });
+  const bulbGeo = lanternProto ? null : new THREE.SphereGeometry(1, 10, 10);
+  const capGeo = lanternProto ? null : new THREE.ConeGeometry(1.18, 0.95, 6);
 
   return lanternMounts.map((cfg, idx) => {
     const colorHex = lanternColors[idx % lanternColors.length];
@@ -628,36 +630,63 @@ function attachShipLanterns(hullTiltGroup, lanternMounts, options = {}) {
     pendulumPivot.name = cfg.name;
     pendulumPivot.position.copy(cfg.mountPos);
 
-    const chain = new THREE.Mesh(chainGeo, ironMat);
-    chain.scale.y = cfg.chainLen;
-    chain.position.y = -cfg.chainLen * 0.5;
-    pendulumPivot.add(chain);
-
     const lanternBody = new THREE.Group();
-    lanternBody.position.y = -cfg.chainLen;
-    pendulumPivot.add(lanternBody);
-
     let light = null;
-    if (isPlayer) {
-      light = new THREE.PointLight(colorHex, Math.min(20, Math.max(14, cfg.baseIntensity)), 24, 2);
-      lanternBody.add(light);
+    let bulb = null;
+    let bulbMat = null;
+    let emissiveMats = [];
+
+    const glbLantern = lanternProto
+      ? createLanternInstance(lanternProto, {
+          height: cfg.bulbRadius * (isPlayer ? 4.8 : 5.6),
+          hangFromTop: true,
+          colorHex,
+          hdrColor,
+          emissiveIntensity: isPlayer ? 0.85 : 0.90,
+          envMapIntensity: 1.35,
+        })
+      : null;
+
+    if (glbLantern) {
+      lanternBody.position.y = glbLantern.centerY;
+      pendulumPivot.add(glbLantern.group);
+      pendulumPivot.add(lanternBody);
+      if (isPlayer) {
+        light = new THREE.PointLight(colorHex, Math.min(20, Math.max(14, cfg.baseIntensity)), 24, 2);
+        lanternBody.add(light);
+      }
+      bulbMat = glbLantern.primaryEmissiveMat;
+      emissiveMats = glbLantern.emissiveMats;
+    } else {
+      const chain = new THREE.Mesh(chainGeo, ironMat);
+      chain.scale.y = cfg.chainLen;
+      chain.position.y = -cfg.chainLen * 0.5;
+      pendulumPivot.add(chain);
+
+      lanternBody.position.y = -cfg.chainLen;
+      pendulumPivot.add(lanternBody);
+
+      if (isPlayer) {
+        light = new THREE.PointLight(colorHex, Math.min(20, Math.max(14, cfg.baseIntensity)), 24, 2);
+        lanternBody.add(light);
+      }
+
+      bulbMat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        emissive: new THREE.Color(hdrColor[0], hdrColor[1], hdrColor[2]),
+        emissiveIntensity: 0.72,
+        roughness: 0.2,
+        metalness: 0.0,
+      });
+      bulb = new THREE.Mesh(bulbGeo, bulbMat);
+      bulb.scale.setScalar(cfg.bulbRadius * (isPlayer ? 1.0 : 1.25));
+      lanternBody.add(bulb);
+
+      const cap = new THREE.Mesh(capGeo, ironMat);
+      cap.scale.setScalar(cfg.bulbRadius);
+      cap.position.y = cfg.bulbRadius * 1.05;
+      lanternBody.add(cap);
     }
-
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: colorHex,
-      emissive: new THREE.Color(hdrColor[0], hdrColor[1], hdrColor[2]),
-      emissiveIntensity: 0.72,
-      roughness: 0.2,
-      metalness: 0.0,
-    });
-    const bulb = new THREE.Mesh(bulbGeo, bulbMat);
-    bulb.scale.setScalar(cfg.bulbRadius * (isPlayer ? 1.0 : 1.25));
-    lanternBody.add(bulb);
-
-    const cap = new THREE.Mesh(capGeo, ironMat);
-    cap.scale.setScalar(cfg.bulbRadius);
-    cap.position.y = cfg.bulbRadius * 1.05;
-    lanternBody.add(cap);
 
     hullTiltGroup.add(pendulumPivot);
 
@@ -669,6 +698,7 @@ function attachShipLanterns(hullTiltGroup, lanternMounts, options = {}) {
       light,
       bulb,
       bulbMat,
+      emissiveMats,
       hdrColor,
       swayX: 0, swayZ: 0, velX: 0, velZ: 0,
       worldPos: new THREE.Vector3(),
@@ -691,7 +721,10 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   const lanternColors = shipDef.lanternColors || [shipDef.lanternColor ?? 0xff841f];
   const lanternHDRs = shipDef.lanternHDRs || [shipDef.lanternHDR ?? [3.5, 1.4, 0.35]];
 
-  const { gltf, usedFallback } = await loadRawGltf(shipDef.modelUrl);
+  const [{ gltf, usedFallback }, lanternProto] = await Promise.all([
+    loadRawGltf(shipDef.modelUrl),
+    loadLanternPrototype(),
+  ]);
   const modelRoot = gltf.scene.clone(true);
 
   // Strip embedded KHR_lights_punctual directional lights (blinding 4x intensity=10 sun units!)
@@ -822,6 +855,7 @@ export async function loadEnhancedShip(shipDef, options = {}) {
     isPlayer,
     lanternColors,
     lanternHDRs,
+    lanternProto,
   });
 
   hullTiltGroup.updateMatrixWorld(true);
@@ -830,7 +864,7 @@ export async function loadEnhancedShip(shipDef, options = {}) {
   const dispose = () => {
     hullTiltGroup.traverse((obj) => {
       if (obj.isMesh) {
-        if (obj.geometry) obj.geometry.dispose();
+        if (obj.geometry && !obj.userData?.sharedAssetGeo) obj.geometry.dispose();
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
           if (m && m.dispose) m.dispose();
