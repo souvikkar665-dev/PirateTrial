@@ -7,6 +7,7 @@ import {
   cos,
   dot,
   float,
+  length,
   max,
   min,
   mix,
@@ -113,21 +114,23 @@ function createTornEdgeMaskTexture() {
       const edgeBot = 1 - ny;
       const edgeSide = Math.min(nx, 1 - nx);
       const tearN = fbm(nx * 14.5, ny * 11.0);
+      const fiberN = fbm(nx * 38.0 + 3.1, ny * 26.0 - 1.7);
       const cornerDist = Math.min(
         Math.hypot(nx, ny),
         Math.hypot(1 - nx, ny),
         Math.hypot(nx, 1 - ny),
         Math.hypot(1 - nx, 1 - ny)
       );
-      const cornerChip = Math.max(0, 0.095 - cornerDist) * (0.65 + tearN * 0.65);
-      const tearDepth = 0.018 + tearN * 0.044 + cornerChip;
+      const cornerChip = Math.max(0, 0.11 - cornerDist) * (0.62 + tearN * 0.72);
+      const tearDepth = 0.016 + tearN * 0.042 + fiberN * 0.012 + cornerChip;
       const tbMask = Math.min(edgeTop, edgeBot) - tearDepth;
-      const sideMask = edgeSide - (0.004 + tearN * 0.008);
-      const alpha = Math.max(0, Math.min(1, Math.min(tbMask * 48.0, sideMask * 120.0)));
+      const sideMask = edgeSide - (0.003 + tearN * 0.007);
+      // Soft feathered edge transition (blends worn parchment fibers into stormy backdrop)
+      const alpha = Math.max(0, Math.min(1, Math.min(tbMask * 26.0, sideMask * 95.0)));
       // Thin antique parchment rim band ONLY around outer edges (interior = live dark stormy FFT sea!)
       const frameDist = Math.min(Math.min(edgeTop, edgeBot) * 1.0, edgeSide * 1.25);
       const borderAmt = Math.max(0, Math.min(1, 1 - (frameDist - 0.042 - tearN * 0.022) / 0.042));
-      const scorch = Math.max(0, Math.min(1, Math.min(edgeTop, edgeBot) / 0.12));
+      const scorch = Math.max(0, Math.min(1, Math.min(edgeTop, edgeBot) / 0.15));
       const p = (y * w + x) * 4;
       data[p] = Math.round(alpha * 255);
       data[p + 1] = Math.round(borderAmt * 255);
@@ -525,6 +528,8 @@ export function createScrollMap({
   scrollRoot.add(tiltPivot);
 
   const uUnroll = uniform(0.0);
+  const uDockPulse = uniform(0.32);
+  const uDockPosXZ = uniform(new THREE.Vector2(world?.harborDockPos?.x ?? 0, world?.harborDockPos?.z ?? -150));
 
   const fbParch = makeFallbackTex(170, 142, 102, true);
   const fbLeather = makeFallbackTex(48, 28, 16, true);
@@ -631,7 +636,8 @@ export function createScrollMap({
 
     const mat = new THREE.MeshBasicNodeMaterial({
       toneMapped: true,
-      alphaTest: 0.34,
+      transparent: true,
+      alphaTest: 0.06,
       side: THREE.DoubleSide,
       fog: false,
     });
@@ -733,21 +739,39 @@ export function createScrollMap({
     const foamBolt = color(pal.foamBoltHex ?? 0xdceeff).mul(lightning.mul(1.15));
     seaCol = mix(seaCol, foamAmbient.add(foamBolt), foamAmt);
 
-    // Aged dark-edged parchment border ONLY along ripped outer frame perimeter
+    // Subtle diegetic warm-amber lantern water reflection around the Harbor Dockyard anchorage (NO 2D rings!)
+    const dockDist = length(vWorldXZ.sub(uDockPosXZ));
+    const dockWaterGlow = float(1.0).sub(smoothstep(float(14.0), float(88.0), dockDist));
+    seaCol = seaCol.add(vec3(0.44, 0.25, 0.06).mul(dockWaterGlow.mul(dockWaterGlow)).mul(uDockPulse));
+
+    // Aged dark-edged parchment border with soft sepia-to-char edge erosion (zero hard cutouts!)
     const paperUV = uv0.mul(vec2(1.9, 1.45));
     let frameCol = mix(texture(parchPng, uv0).rgb, texture(wallDiff, paperUV).rgb, float(0.48))
-      .mul(vec3(0.55, 0.44, 0.30));
+      .mul(vec3(0.56, 0.44, 0.30));
     const stain = texture(inkWash, uv0).rgb;
-    frameCol = mix(frameCol.mul(vec3(0.30, 0.18, 0.10)), frameCol, smoothstep(float(0.0), float(1.0), scorch));
-    frameCol = frameCol.mul(mix(vec3(1.0), stain, float(0.35)));
+    const sepiaBand = smoothstep(float(0.0), float(0.85), scorch);
+    const charEdge = smoothstep(float(0.18), float(0.88), tearSample.r);
+    frameCol = mix(frameCol.mul(vec3(0.28, 0.16, 0.08)), frameCol, sepiaBand);
+    frameCol = mix(vec3(0.055, 0.032, 0.018), frameCol, charEdge);
+    frameCol = frameCol.mul(mix(vec3(1.0), stain, float(0.36)));
+
+    // Subtle radial corner vignette across the parchment rim for museum-grade depth
+    const cornerVig = smoothstep(float(0.46), float(0.86), length(uv0.sub(vec2(0.5, 0.5))));
+    frameCol = frameCol.mul(float(1.0).sub(cornerVig.mul(0.28)));
 
     let finalCol = mix(seaCol, frameCol, frameMask);
     const innerEdge = smoothstep(float(0.06), float(0.18), frameMask).mul(float(1.0).sub(smoothstep(float(0.24), float(0.42), frameMask)));
-    finalCol = mix(finalCol, vec3(0.02, 0.015, 0.01), innerEdge.mul(0.82));
-    const distFromEdge = max(float(0.0), openHalfW.sub(abs(localX)));
-    finalCol = finalCol.mul(float(0.76).add(smoothstep(float(0.0), float(0.18), distFromEdge).mul(0.24)));
+    finalCol = mix(finalCol, vec3(0.02, 0.015, 0.01), innerEdge.mul(0.84));
 
-    mat.fragmentNode = vec4(finalCol, tearSample.r.mul(smoothstep(float(0.01), float(0.09), uUnroll)));
+    // Grounded dual-band ambient-occlusion contact shadow where wooden rollers meet parchment
+    const distFromEdge = max(float(0.0), openHalfW.sub(abs(localX)));
+    const tightSeamAO = float(0.40).add(smoothstep(float(0.0), float(0.065), distFromEdge).mul(0.60));
+    const broadCastAO = float(0.76).add(smoothstep(float(0.0), float(0.26), distFromEdge).mul(0.24));
+    finalCol = finalCol.mul(tightSeamAO).mul(broadCastAO);
+
+    // Feathered outer tear alpha blending smoothly into stormy backdrop
+    const softTearAlpha = smoothstep(float(0.04), float(0.88), tearSample.r);
+    mat.fragmentNode = vec4(finalCol, softTearAlpha.mul(smoothstep(float(0.01), float(0.09), uUnroll)));
     mat.needsUpdate = true;
     return mat;
   }
@@ -894,15 +918,17 @@ export function createScrollMap({
   let miniaturesBuilt = false;
   let playerMini = null;
   let playerMiniShipId = null;
+  let hoveredDestId = null;
   const enemyMinis = new Map();
   const islandMiniEntries = [];
+  const destHoverUniforms = new Map(); // id -> uniform(0..1) for subtle diegetic hover highlight
   let miniSyncAccum = MINI_SYNC_INTERVAL_SEC;
 
   /**
    * Unlit MeshBasicNodeMaterial preserving exact live Skull Island GLB textures &
    * Poly Haven dark basalt/forest/grass/sand colors (ZERO chalky whiteout or double exposure!).
    */
-  const makeSolidRockIslandMat = (origMap = null, isSkull = false, terrainLayers = null) => {
+  const makeSolidRockIslandMat = (origMap = null, isSkull = false, terrainLayers = null, uHover = null) => {
     const mat = new THREE.MeshBasicNodeMaterial({
       toneMapped: true,
       transparent: false,
@@ -916,13 +942,15 @@ export function createScrollMap({
     const lambert = clamp(dot(normalLocal, sunDir), float(0.0), float(1.0));
     // Crisp moody storm shading (never bleached white!)
     const stormShade = float(0.42).add(lambert.mul(0.72));
+    const hoverAmt = uHover || float(0.0);
 
     if (isSkull) {
       const glbCol = origMap ? texture(origMap).rgb : color(0x2d322c);
       const lum = dot(glbCol, vec3(0.2126, 0.7152, 0.0722));
       // Mirror skullIsland.js dark-stormy scalar luminance parity (zero hue shift, zero chalky lift!)
       const parityGain = mix(float(1.65), float(1.02), smoothstep(float(0.008), float(0.12), lum));
-      mat.colorNode = glbCol.mul(parityGain).mul(float(0.54).add(lambert.mul(0.60)));
+      const baseCol = glbCol.mul(parityGain).mul(float(0.54).add(lambert.mul(0.60)));
+      mat.colorNode = mix(baseCol, baseCol.mul(1.22).add(vec3(0.12, 0.08, 0.025)), hoverAmt);
       return mat;
     }
 
@@ -956,7 +984,8 @@ export function createScrollMap({
     const wetBase = float(1.0).sub(smoothstep(float(-0.5), float(6.0), worldY));
     col = col.mul(mix(float(1.0), float(0.62), wetBase));
 
-    mat.colorNode = col.mul(stormShade);
+    const shaded = col.mul(stormShade);
+    mat.colorNode = mix(shaded, shaded.mul(1.22).add(vec3(0.11, 0.075, 0.025)), hoverAmt);
     return mat;
   };
 
@@ -1000,15 +1029,18 @@ export function createScrollMap({
       });
 
       const dockGroup = new THREE.Group();
+      const uDockHover = uniform(0.0);
+      destHoverUniforms.set(dockId, uDockHover);
       const dockTimberMat = new THREE.MeshStandardNodeMaterial({
-        color: 0xb88446,
-        roughness: 0.65,
-        metalness: 0.08,
+        color: 0xc28e48,
+        roughness: 0.56,
+        metalness: 0.14,
         transparent: false,
         depthWrite: true,
         fog: false,
       });
-      dockTimberMat.emissiveNode = vec3(0.32, 0.21, 0.07);
+      // Diegetic warm-brass/ember lantern pulse directly on real 3D pier planks (ZERO 2D blobs/boxes!)
+      dockTimberMat.emissiveNode = vec3(0.95, 0.62, 0.20).mul(uDockPulse.add(uDockHover.mul(0.65)));
 
       const pPos = new THREE.Vector3();
       const pQuat = new THREE.Quaternion();
@@ -1045,7 +1077,9 @@ export function createScrollMap({
       refs.skullIsland.modelRoot.traverse((o) => {
         if (!skullBaseMap && o.isMesh && o.material?.map) skullBaseMap = o.material.map;
       });
-      const skullMiniMat = makeSolidRockIslandMat(skullBaseMap, true, refs.terrainLayers);
+      const uSkullHover = uniform(0.0);
+      destHoverUniforms.set('skull_island', uSkullHover);
+      const skullMiniMat = makeSolidRockIslandMat(skullBaseMap, true, refs.terrainLayers, uSkullHover);
       const skullGroup = new THREE.Group();
       const sProxy = buildReadOnlyMiniatureProxy(refs.skullIsland.modelRoot, {
         targetMatFactory: () => skullMiniMat,
@@ -1099,7 +1133,10 @@ export function createScrollMap({
         isl,
       });
       const g = new THREE.Group();
-      const mini = new THREE.Mesh(mesh.geometry, solidRockMat);
+      const uIslHover = uniform(0.0);
+      destHoverUniforms.set(id, uIslHover);
+      const islMat = makeSolidRockIslandMat(null, false, refs.terrainLayers, uIslHover);
+      const mini = new THREE.Mesh(mesh.geometry, islMat);
       mini.position.set(worldToMapX(isl.x), -0.004, worldToMapZ(isl.z));
       mini.scale.set(mapScale, mapScale * ISLAND_Y_RELIEF, mapScale);
       mini.userData.sharedAssetGeo = true;
@@ -1209,6 +1246,7 @@ export function createScrollMap({
     } else {
       toggleBtn?.classList.remove('is-open');
       toggleBtn?.setAttribute('aria-expanded', 'false');
+      hoveredDestId = null;
       if (hudPill) hudPill.hidden = true;
       if (hoverLabel) hoverLabel.hidden = true;
       setOrbitEnabled?.(true);
@@ -1272,6 +1310,7 @@ export function createScrollMap({
     if (!isOpen || animProgress < 0.65 || !hoverLabel) return;
     const hit = pickTravelTarget(e.clientX, e.clientY);
     if (hit) {
+      hoveredDestId = hit.id !== 'open_sea' ? hit.id : null;
       hoverLabel.hidden = false;
       hoverLabel.style.transform = `translate(${e.clientX + 14}px, ${e.clientY - 26}px)`;
       if (lastHoverText !== hit.label) {
@@ -1279,6 +1318,7 @@ export function createScrollMap({
         hoverLabel.textContent = hit.label;
       }
     } else {
+      hoveredDestId = null;
       hoverLabel.hidden = true;
     }
   };
@@ -1365,6 +1405,12 @@ export function createScrollMap({
 
       const ease = 1 - Math.pow(1 - animProgress, 3);
       uUnroll.value = ease;
+      // Restrained diegetic brass/ember lantern pulse on Harbor Dock + smooth hover fade on islands
+      uDockPulse.value = 0.28 + 0.14 * Math.sin(elapsedTime * 2.4);
+      for (const [destId, uH] of destHoverUniforms) {
+        const tgt = destId === hoveredDestId ? 1.0 : 0.0;
+        uH.value += (tgt - uH.value) * Math.min(1, dt * 10.0);
+      }
       backdropMat.opacity = ease * 0.62;
       compassMesh.visible = ease > 0.25;
       compassMat.opacity = Math.min(1, (ease - 0.25) / 0.35);
